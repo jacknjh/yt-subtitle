@@ -48,7 +48,7 @@ try {
     $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
     try {
         $names = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\','/') })
-        foreach ($name in @('Install.cmd','Install.ps1','README.md','prototype/cep/installation.ps1','prototype/cep/host.jsx','prototype/manifest.json')) { Assert ($names -contains $name) "Release missing $name" }
+        foreach ($name in @('Install.cmd','Install.ps1','README.md','prototype/cep/installation.ps1','prototype/cep/host.jsx','prototype/manifest.json','prototype/cep/vendor/compromise.js','prototype/cep/vendor/compromise.LICENSE')) { Assert ($names -contains $name) "Release missing $name" }
         Assert (-not ($names -match '\.(mogrt|prproj|aep|ttf|otf)$|(^|/)config\.js$|install-state|(^|/)\.debug$')) 'Release contains private/template/debug files.'
         Assert ($names.Count -eq ($names | Select-Object -Unique).Count) 'Duplicate release entries.'
     } finally { $archive.Dispose() }

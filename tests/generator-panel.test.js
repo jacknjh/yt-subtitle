@@ -7,7 +7,7 @@ const SubtitleAppearance = require('../prototype/cep/appearance');
 
 function panel(respond) {
   const elements = {};
-  const initial = { characters: '24', font: 'TimesNewRomanPSMT', 'font-size': '85', 'text-color': '#ebebeb', 'highlight-color': '#fffe00', 'text-color-hex': '#ebebeb', 'highlight-color-hex': '#fffe00', 'position-x': '50', 'position-y': '90', animation: 'reveal', alignment: 'center', 'max-lines': '1' };
+  const initial = { capitalization: 'keep', 'protected-words': '', punctuation: 'keep', characters: '24', font: 'TimesNewRomanPSMT', 'font-size': '85', 'text-color': '#ebebeb', 'highlight-color': '#fffe00', 'text-color-hex': '#ebebeb', 'highlight-color-hex': '#fffe00', 'position-x': '50', 'position-y': '90', animation: 'reveal', alignment: 'center', 'max-lines': '1' };
   const listeners = {};
   const document = { addEventListener(name, handler) { (listeners[name] ||= []).push(handler); }, createElement() { return {}; }, getElementById(id) {
     return elements[id] ||= { ownerDocument: document, value: initial[id] || '', checked: false, textContent: '', disabled: false, events: {}, setAttribute(key, value) { this[key] = value; }, focus() { this.focused = true; }, appendChild() {}, addEventListener(event, callback) { this.events[event] = callback; } };
@@ -355,4 +355,150 @@ test('Default and line count update preview geometry, support undo and travel wi
   assert.match(p.calls[0], /"centeredReveal":true,"lines":2/);
   assert.match(p.calls[1], /"layout":/);
   assert.match(p.elements.status.textContent, /Done/);
+});
+
+
+test('punctuation updates preview, generated clips, settings and undo without resetting with style', async () => {
+  const p = panel(expression => expression.includes('YTSubtitle.beginGeneration(')
+    ? { ok: true, sequenceId: 'source', sequenceName: 'Edit' } : { ok: true, total: 1 });
+  p.data.segments[0].words = [{ text: 'Hello,world.', start: 0, duration: .5 }];
+  p.accept();
+  const oldSettings = p.context.currentSettings();
+  delete oldSettings.punctuation;
+  p.context.applySettings(oldSettings);
+  assert.equal(p.elements.punctuation.value, 'keep');
+  p.elements.punctuation.value = 'all';
+  p.elements.punctuation.events.change();
+  assert.equal(p.elements.preview.textContent, 'Helloworld');
+  assert.equal(p.context.currentSettings().punctuation, 'all');
+  p.context.restoreSettingsHistory('undo');
+  assert.equal(p.elements.punctuation.value, 'keep');
+  assert.equal(p.elements.preview.textContent, 'Hello,world.');
+  p.context.restoreSettingsHistory('redo');
+  assert.equal(p.elements.punctuation.value, 'all');
+  p.elements['reset-style'].events.click();
+  assert.equal(p.elements.punctuation.value, 'all');
+  await p.elements.generate.events.click();
+  assert.match(p.calls[1], /"text":"Helloworld"/);
+  assert.throws(() => p.context.applySettings({ ...oldSettings, punctuation: 'bad' }), /punctuation/i);
+});
+
+test('Edit remeasures current timeline graphics after duplication using their font and Default layout', async () => {
+  const layout = require('../prototype/cep/layout');
+  const style = { ...SubtitleAppearance.defaults(), alignment: 'left', centeredReveal: true };
+  let snapshot;
+  const p = panel(expression => {
+    if (expression.endsWith('YTSubtitle.readPhrase()')) return snapshot;
+    const update = JSON.parse(expression.match(/YTSubtitle.updatePhrase\((.*)\)$/)[1]);
+    assert.equal(update.graphics.length, 3);
+    assert.deepEqual(update.edits.map(edit => edit.text), ['Hello', 'Hello my', 'Hello my friend']);
+    const expected = layout.state('Hello my friend', 3, style, text => text.length * 10);
+    assert(Math.abs(update.edits[0].layout.offset[0] - expected.offset[0]) < 1e-9);
+    return { ok: true, note: 'Updated phrase.' };
+  });
+  const graphic = () => ({ font: 'ArialMT', size: 85, height: 85, layout: layout.state('Hello world', 1, style, text => text.length * 10) });
+  snapshot = { ok: true, context: { ...p.source, projectId: 'project' }, prefix: 'Subtitle 1: ', text: 'Hello world', graphics: [graphic(), graphic()] };
+  p.elements['default-layout'].checked = true;
+  await p.elements['read-phrase'].events.click();
+  // The user duplicates a clip after reading the phrase, before applying the correction.
+  snapshot.graphics.push(graphic());
+  p.elements['phrase-text'].value = 'Hello my friend';
+  await p.elements['update-phrase'].events.click();
+  assert.equal(p.elements.status.textContent, 'Updated phrase.');
+  assert.equal(p.calls.filter(call => call.endsWith('YTSubtitle.readPhrase()')).length, 2);
+});
+
+test('capitalization and protected words update preview, generation, undo and saved settings', async () => {
+  const p = panel(expression => expression.includes('YTSubtitle.beginGeneration(')
+    ? { ok: true, sequenceId: 'source', sequenceName: 'Edit' } : { ok: true, total: 3 });
+  p.data.segments[0].words = ['Welcome', 'to', 'Monday.'].map((text, i) => ({ text, start: i, duration: .5 }));
+  p.accept();
+  p.elements.capitalization.value = 'sentence-starts';
+  p.elements.capitalization.events.change();
+  assert.equal(p.elements.preview.textContent, 'welcome to Monday.');
+  p.elements['protected-words'].value = 'Welcome';
+  p.elements['protected-words'].events.change();
+  assert.equal(p.elements.preview.textContent, 'Welcome to Monday.');
+  const saved = JSON.parse(JSON.stringify(p.context.currentSettings()));
+  assert.equal(saved.capitalization, 'sentence-starts');
+  assert.equal(saved.protectedWords, 'Welcome');
+  p.context.restoreSettingsHistory('undo');
+  assert.equal(p.elements.preview.textContent, 'welcome to Monday.');
+  p.context.restoreSettingsHistory('redo');
+  assert.equal(p.elements.preview.textContent, 'Welcome to Monday.');
+  p.elements['reset-style'].events.click();
+  assert.equal(p.elements.capitalization.value, 'sentence-starts');
+  assert.equal(p.elements['protected-words'].value, 'Welcome');
+  p.context.applySettings({ ...saved, capitalization: 'keep', protectedWords: '' });
+  p.context.applySettings(saved);
+  await p.elements.generate.events.click();
+  assert.match(p.calls[1], /"phraseText":"Welcome to Monday\."/);
+  delete saved.capitalization; delete saved.protectedWords;
+  p.context.applySettings(saved);
+  assert.equal(p.elements.capitalization.value, 'keep');
+  assert.equal(p.elements['protected-words'].value, '');
+  assert.throws(() => p.context.applySettings({ ...saved, capitalization: 'invalid' }), /capitalization/i);
+});
+
+test('Edit uses the saved full layout text when the final word graphic has been removed', async () => {
+  const layout = require('../prototype/cep/layout');
+  const style = { ...SubtitleAppearance.defaults(), alignment: 'left', centeredReveal: true };
+  let snapshot;
+  const p = panel(expression => {
+    if (expression.endsWith('YTSubtitle.readPhrase()')) return snapshot;
+    const update = JSON.parse(expression.match(/YTSubtitle.updatePhrase\((.*)\)$/)[1]);
+    const expected = layout.state('one two', 2, style, text => text.length * 10);
+    assert(Math.abs(update.edits[0].layout.offset[0] - expected.offset[0]) < 1e-9);
+    return { ok: true, note: 'Updated after removal.' };
+  });
+  snapshot = { ok: true, context: { ...p.source, projectId: 'project' }, prefix: 'Subtitle 1: ', text: 'one two', layoutText: 'one two three', graphics: [1, 2].map(count => ({ font: style.font, size: 85, height: 85, layout: layout.state('one two three', count, style, text => text.length * 10) })) };
+  p.elements['default-layout'].checked = true;
+  await p.elements['read-phrase'].events.click();
+  await p.elements['update-phrase'].events.click();
+  assert.equal(p.elements.status.textContent, 'Updated after removal.');
+});
+
+test('Edit previews a word-boundary split and sends measured halves without adding timeline clips', async () => {
+  const layout = require('../prototype/cep/layout');
+  const style = { ...SubtitleAppearance.defaults(), alignment: 'left', centeredReveal: true };
+  const text = 'We finished. Now we start.';
+  let snapshot;
+  const p = panel(expression => {
+    if (expression.endsWith('YTSubtitle.readPhrase()')) return snapshot;
+    const update = JSON.parse(expression.match(/YTSubtitle.updatePhrase\((.*)\)$/)[1]);
+    assert.equal(update.splitAfter, 2);
+    assert.deepEqual(update.edits.map(edit => edit.text), ['We', 'We finished.', 'Now', 'Now we', 'Now we begin.']);
+    return { ok: true, note: 'Split into two phrases.' };
+  });
+  snapshot = { ok: true, context: { ...p.source, projectId: 'project' }, prefix: 'Subtitle 1: ', text, layoutText: text, wordCount: 5, graphics: [1,2,3,4,5].map(count => ({ font: style.font, size: 85, height: 85, layout: layout.state(text, count, style, value => value.length * 10) })) };
+  assert.equal(p.elements['split-phrase'].disabled, true);
+  p.elements['default-layout'].checked = true;
+  await p.elements['read-phrase'].events.click();
+  assert.equal(p.elements['split-after'].value, '2');
+  assert.equal(p.elements['split-phrase'].disabled, false);
+  assert.match(p.elements['split-preview'].textContent, /We finished\./);
+  p.elements['phrase-text'].value = 'We finished. Now we begin.';
+  p.elements['phrase-text'].events.input();
+  assert.match(p.elements['split-preview'].textContent, /Now we begin\./);
+  await p.elements['split-phrase'].events.click();
+  assert.equal(p.elements.status.textContent, 'Split into two phrases.');
+  assert.equal(p.elements['update-phrase'].disabled, true);
+  assert.equal(p.elements['split-phrase'].disabled, true);
+  assert.equal(p.elements['phrase-text'].value, '');
+  assert.equal(p.calls.filter(call => call.endsWith('YTSubtitle.readPhrase()')).length, 2);
+});
+
+test('a phrase split requires two words and is blocked while generation is paused', async () => {
+  let text = 'Hello';
+  const p = panel(() => ({ ok: true, context: { projectId: 'project', sequenceId: 'source', projectPath: 'edit.prproj' }, prefix: 'Subtitle 1: ', text, wordCount: text.split(' ').length }));
+  await p.elements['read-phrase'].events.click();
+  assert.equal(p.elements['split-phrase'].disabled, true);
+  text = 'Hello world';
+  await p.elements['read-phrase'].events.click();
+  vm.runInContext('pendingRun = { inserted: 1 }; controls();', p.context);
+  assert.equal(p.elements['split-phrase'].disabled, true);
+  const before = p.calls.length;
+  await p.elements['split-phrase'].events.click();
+  assert.equal(p.calls.length, before);
+  assert.match(p.elements.status.textContent, /generation/i);
 });

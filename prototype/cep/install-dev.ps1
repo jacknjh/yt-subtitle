@@ -19,7 +19,7 @@ if (-not $premiere.Tested) { Write-Warning 'Only Premiere 26.2.2 has been tested
 if ((Test-Path -LiteralPath $installPath) -and -not (Test-Path -LiteralPath (Join-Path $installPath 'install-state.json'))) {
     throw 'YTSubtitleProof already exists without our installation marker. Refusing to overwrite it.'
 }
-$files = @('index.html', 'main.js', 'planner.js', 'appearance.js', 'layout.js', 'scrub.js', 'history.js', 'sessions.js', 'font-data.js', 'host.jsx', 'bridge.jsx')
+$files = @('index.html', 'main.js', 'planner.js', 'appearance.js', 'layout.js', 'scrub.js', 'history.js', 'sessions.js', 'font-data.js', 'host.jsx', 'bridge.jsx', 'vendor/compromise.js', 'vendor/compromise.LICENSE')
 if ($EnableDebugging) { $files += '.debug' }
 foreach ($file in $files + @('CSXS/manifest.xml','vendor/json2.js','../identity.js','../install-reader.ps1')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $file) -PathType Leaf)) { throw "Installation source is incomplete: $file" }

@@ -7,7 +7,7 @@ function host({ unsupportedText = false, failInsertAt = -1, templateExists = tru
   const original = { name: 'Original edit', sequenceID: 'original', importMGT() { assert.fail('must not insert into the original sequence'); } };
   const created = [];
   const imported = [];
-  const project = { rootItem: {}, activeSequence: original,
+  const project = { documentID: 'project-a', rootItem: {}, activeSequence: original,
     createNewSequence() { assert.fail('interactive sequence creation must not be used'); },
     openSequence() { return true; },
     newSequence(name, presetPath) {
@@ -46,9 +46,13 @@ function host({ unsupportedText = false, failInsertAt = -1, templateExists = tru
     sequence.getPlayerPosition = () => ({ seconds: sequence.playhead || 0 });
     return sequence;
   } };
+  const layoutFiles = new Map();
+  function Folder(path) { this.fsName = path; this.exists = true; this.create = () => true; }
+  Folder.userData = { fsName: 'C:/TestUserData' };
   const context = {
+    Folder,
     app: { project }, JSON: withoutJson ? undefined : JSON, Date, Error, isFinite,
-    File: function(path) { this.fullName = path; this.exists = templateExists; this.fsName = path.replace(/\//g, '\\'); this.parent = { fsName: require('node:path').resolve(__dirname, '../prototype/cep') }; },
+    File: function(path) { this.fullName = path; this.exists = templateExists; this.fsName = path.replace(/\//g, '\\'); this.parent = { fsName: require('node:path').resolve(__dirname, '../prototype/cep') }; this.open = () => true; this.close = () => {}; this.read = () => layoutFiles.get(this.fsName); this.write = value => { layoutFiles.set(this.fsName, value); return true; }; },
     Time: function() { this.seconds = 0; Object.defineProperty(this, 'ticks', { get() { return String(this.seconds * 254016000000); }, set(value) { this.seconds = Number(value) / 254016000000; } }); },
   };
   context.$ = { fileName: '', evalFile(file) {
@@ -395,5 +399,133 @@ test('invalid or missing measured layouts are rejected before inserting a graphi
     const r = JSON.parse(api.beginGeneration({ ...options, appearance: { ...appearance.defaults(), lines: 2 }, sequenceId: 'original', projectPath: 'test.prproj' }));
     assert.equal(JSON.parse(api.insertBatch(r.sequenceId, [{ text: 'one', layout, phraseIndex: 0, startFrame: 0, endFrame: 30 }])).ok, false);
     assert.equal(created.length, 0);
+  }
+});
+
+test('phrase updates remeasure native layout and reject stale or invalid edits before writes', () => {
+  const appearance = require('../prototype/cep/appearance'), layout = require('../prototype/cep/layout');
+  const { api, project, created } = host();
+  const style = { ...appearance.defaults(), centeredReveal: true, alignment: 'right' };
+  const run = JSON.parse(api.beginGeneration({ ...options, appearance: style, sequenceId: 'original', projectPath: 'test.prproj' }));
+  const previous = 'Hello world';
+  api.insertBatch(run.sequenceId, [1, 2].map(count => {
+    const placed = layout.state(previous, count, style, text => text.length * 10);
+    return { text: placed.text, layout: placed, phraseIndex: 0, startFrame: (count - 1) * 30, endFrame: count * 30 };
+  }));
+  project.activeSequence.selection = [created[0]];
+  const snapshot = JSON.parse(api.readPhrase());
+  assert.equal(snapshot.graphics[0].font, style.font);
+  assert(Math.abs(snapshot.graphics[0].size - 85) < 1e-9);
+  const text = 'Welcome\neveryone';
+  const edits = layout.edit(text, snapshot.text, snapshot.graphics, true, () => text => text.length * 10);
+  const originalText = created[0].controls.Text.getValue();
+  const invalid = JSON.parse(JSON.stringify(edits)); invalid[1].layout.offset[0] = null;
+  assert.equal(JSON.parse(api.updatePhrase({ ...snapshot, text, edits: invalid })).ok, false);
+  assert.equal(created[0].controls.Text.getValue(), originalText);
+  created[0].controls.Offset.value[0] += .1;
+  assert.equal(JSON.parse(api.updatePhrase({ ...snapshot, text, edits })).ok, false);
+  assert.equal(created[0].controls.Text.getValue(), originalText);
+  const fresh = JSON.parse(api.readPhrase());
+  const updated = layout.edit(text, fresh.text, fresh.graphics, true, () => text => text.length * 10);
+  assert.equal(JSON.parse(api.updatePhrase({ ...fresh, text, edits: updated })).ok, true);
+  assert.deepEqual(created.map(c => JSON.parse(c.controls.Text.getValue()).textEditValue), ['Welcome', 'Welcome\reveryone']);
+  assert.deepEqual(created.map(c => [c.start.seconds, c.end.seconds]), [[0, 1], [1, 2]]);
+  assert(Math.abs(created[0].controls.Offset.getValue()[0] - updated[0].layout.offset[0]) < 1e-9);
+  assert.equal(created[0].controls['Anchor Y'].getValue(), 0);
+  project.activeSequence.videoTracks[1].overwriteClip(created[0].projectItem, 2);
+  const duplicate = created[2];
+  for (const name of Object.keys(duplicate.controls)) if (duplicate.controls[name].setValue) duplicate.controls[name].setValue(JSON.parse(JSON.stringify(created[0].controls[name].getValue())));
+  duplicate.end = { seconds: 3 }; duplicate.name = created[0].name;
+  assert.equal(JSON.parse(api.readPhrase()).text, 'Welcome\reveryone');
+  const duplicated = JSON.parse(api.readPhrase()), correction = 'Welcome my\nfriend';
+  const correctionEdits = layout.edit(correction, duplicated.text, duplicated.graphics, true, () => text => text.length * 10);
+  assert.equal(JSON.parse(api.updatePhrase({ ...duplicated, text: correction, edits: correctionEdits })).ok, true);
+  assert.deepEqual(created.map(c => JSON.parse(c.controls.Text.getValue()).textEditValue), ['Welcome', 'Welcome my', 'Welcome my\rfriend']);
+  assert.deepEqual(created.map(c => [c.start.seconds, c.end.seconds]), [[0, 1], [1, 2], [2, 3]]);
+  created[1].controls.Offset.isTimeVarying = () => true;
+  assert.equal(JSON.parse(api.readPhrase()).ok, false);
+});
+
+test('removing first, middle or final word graphics recenters from the original full phrase', () => {
+  const appearance = require('../prototype/cep/appearance'), layout = require('../prototype/cep/layout');
+  for (const alignment of ['left', 'center', 'right']) for (const lines of [1, 2]) for (const remove of [[0], [1], [3], [1, 2, 3]]) {
+    const { api, project, created } = host();
+    const style = { ...appearance.defaults(), centeredReveal: true, alignment, lines };
+    const words = ['one', 'two', 'three', 'four'], full = words.join(' '), measure = text => text.length * 10;
+    const run = JSON.parse(api.beginGeneration({ ...options, appearance: style, sequenceId: 'original', projectPath: 'test.prproj' }));
+    api.insertBatch(run.sequenceId, words.map((word, i) => {
+      const placed = layout.state(full, i + 1, style, measure);
+      return { text: placed.text, phraseText: full, layout: placed, phraseIndex: 0, startFrame: i * 30, endFrame: (i + 1) * 30 };
+    }));
+    for (const index of remove.slice().reverse()) { created.splice(index, 1); words.splice(index, 1); }
+    project.activeSequence.selection = [created[0]];
+    const snapshot = JSON.parse(api.readPhrase());
+    const text = words.join(' '), edits = layout.edit(text, snapshot.layoutText || snapshot.text, snapshot.graphics, true, () => measure);
+    assert.equal(JSON.parse(api.updatePhrase({ ...snapshot, text, edits })).ok, true);
+    const expected = layout.state(text, words.length, style, measure);
+    for (const clip of created) {
+      assert(Math.abs(clip.controls.Offset.getValue()[0] - expected.offset[0]) < 1e-9, alignment + ', lines=' + lines + ', removed=' + remove);
+      assert(Math.abs(clip.controls.Offset.getValue()[1] - expected.offset[1]) < 1e-9);
+    }
+    assert.deepEqual(created.map(c => c.start.seconds), [0, 1, 2, 3].filter(i => !remove.includes(i)));
+    // Restore native text/layout as timeline Undo would, after the full-text clip was deleted.
+    created.forEach((clip, i) => {
+      const old = snapshot.graphics[i], data = JSON.parse(clip.controls.Text.getValue());
+      data.textEditValue = old.text; data.fontTextRunLength = [old.text.length];
+      clip.controls.Text.setValue(JSON.stringify(data));
+      clip.controls.Offset.setValue(old.layout.offset);
+      clip.controls['Anchor Y'].setValue(old.layout.anchorY);
+    });
+    const undone = JSON.parse(api.readPhrase());
+    const nextText = Array(words.length).fill('longer').join(' ');
+    const nextEdits = layout.edit(nextText, undone.layoutText, undone.graphics, true, () => measure);
+    const nextExpected = layout.state(nextText, words.length, style, measure);
+    for (const edit of nextEdits) {
+      assert(Math.abs(edit.layout.offset[0] - nextExpected.offset[0]) < 1e-9);
+      assert(Math.abs(edit.layout.offset[1] - nextExpected.offset[1]) < 1e-9);
+    }
+  }
+});
+
+test('splitting creates independent phrase groups, preserves timing/style and avoids existing phrase IDs', () => {
+  const appearance = require('../prototype/cep/appearance'), layout = require('../prototype/cep/layout');
+  for (const alignment of ['left', 'center', 'right']) for (const lines of [1, 2]) {
+  const { api, project, created } = host();
+  const style = { ...appearance.defaults(), alignment, centeredReveal: true, lines };
+  const words = 'We finished. Now we start.'.split(' '), measure = text => text.length * 10;
+  const run = JSON.parse(api.beginGeneration({ ...options, appearance: style, sequenceId: 'original', projectPath: 'test.prproj' }));
+  api.insertBatch(run.sequenceId, words.map((word, i) => {
+    const placed = layout.state(words.join(' '), i + 1, style, measure);
+    return { text: placed.text, phraseText: words.join(' '), layout: placed, phraseIndex: 0, startFrame: i * 30, endFrame: (i + 1) * 30 };
+  }));
+  const original = created.map(c => ({ name: c.name, text: c.controls.Text.getValue(), offset: c.controls.Offset.getValue(), anchorY: c.controls['Anchor Y'].getValue() }));
+  project.activeSequence.videoTracks[0].clips = { numItems: 1, 0: { name: 'Subtitle 9: Unrelated' } };
+  project.activeSequence.selection = [created[0]];
+  const snapshot = JSON.parse(api.readPhrase()), text = words.join(' ');
+  const edits = layout.split(text, snapshot.layoutText, snapshot.graphics, true, () => measure, 2);
+  for (const splitAfter of [0, 5, 1.5]) assert.equal(JSON.parse(api.updatePhrase({ ...snapshot, text, edits, splitAfter })).ok, false);
+  assert.equal(created[0].name, original[0].name);
+  const result = JSON.parse(api.updatePhrase({ ...snapshot, text, edits, splitAfter: 2 }));
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(created.map(c => c.name.split(': ')[0]), ['Subtitle 1', 'Subtitle 1', 'Subtitle 10', 'Subtitle 10', 'Subtitle 10']);
+  assert.deepEqual(created.map(c => [c.start.seconds, c.end.seconds]), [[0,1], [1,2], [2,3], [3,4], [4,5]]);
+  assert.deepEqual(created.map(c => JSON.parse(c.controls.Text.getValue()).fontEditValue[0]), Array(5).fill(style.font));
+  assert.equal(JSON.parse(created[2].controls.Text.getValue()).textEditValue, 'Now');
+  assert.equal(JSON.parse(api.readPhrase()).wordCount, 2);
+  project.activeSequence.selection = [created[2]];
+  const second = JSON.parse(api.readPhrase());
+  assert.equal(second.wordCount, 3);
+  assert.equal(second.text.replace(/\s+/g, ' '), 'Now we start.');
+  const correction = 'Next we begin.';
+  assert.equal(JSON.parse(api.updatePhrase({ ...second, text: correction, edits: layout.edit(correction, second.layoutText, second.graphics, true, () => measure) })).ok, true);
+  assert.equal(JSON.parse(created[1].controls.Text.getValue()).textEditValue.replace(/\s+/g, ' '), 'We finished.');
+  // Restore the original native grouping, as Undo or an older project save would.
+  created.forEach((clip, i) => {
+    clip.name = original[i].name; clip.controls.Text.setValue(original[i].text);
+    clip.controls.Offset.setValue(original[i].offset); clip.controls['Anchor Y'].setValue(original[i].anchorY);
+  });
+  const undone = JSON.parse(api.readPhrase());
+  assert.equal(undone.wordCount, 5);
+  assert.equal(undone.layoutText, snapshot.layoutText);
   }
 });

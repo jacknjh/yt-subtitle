@@ -90,7 +90,7 @@ function appearance() {
 
 function host(expression) {
   const root = window.__adobe_cep__.getSystemPath('extension');
-  const bootstrap = 'if(typeof YTSubtitle==="undefined"||YTSubtitle.apiVersion!==7){$.evalFile(new File(' + argument(root + '/host.jsx') + '));}YTSubtitle.initialize(' + argument(root) + ');';
+  const bootstrap = 'if(typeof YTSubtitle==="undefined"||YTSubtitle.apiVersion!==10){$.evalFile(new File(' + argument(root + '/host.jsx') + '));}YTSubtitle.initialize(' + argument(root) + ');';
   return new Promise((resolve, reject) => window.__adobe_cep__.evalScript(bootstrap + expression, raw => {
     try {
       if (raw === 'EvalScript error.') throw new Error('Subtitle Generator could not connect to Premiere. Close and reopen this panel, then try again.');
@@ -104,15 +104,20 @@ function host(expression) {
 function argument(value) { return JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'); }
 
 function controls() {
-  ['load', 'characters', 'single-word', 'capture-style', 'read-phrase', 'phrase-text', 'preview-play', 'preview-time', 'preview-phrase', 'font-search', 'text-color-hex', 'highlight-color-hex'].concat(appearanceIds).forEach(id => { element(id).disabled = busy; });
+  ['load', 'characters', 'single-word', 'punctuation', 'capitalization', 'protected-words', 'capture-style', 'read-phrase', 'phrase-text', 'preview-play', 'preview-time', 'preview-phrase', 'font-search', 'text-color-hex', 'highlight-color-hex'].concat(appearanceIds).forEach(id => { element(id).disabled = busy; });
   element('apply-style').disabled = busy || !parentReady;
   element('generate').disabled = busy || !!pendingRun || transcriptReading || !loaded || !transcriptFresh;
   ['resume', 'discard-run'].forEach(id => { element(id).hidden = !pendingRun; element(id).disabled = busy || !pendingRun; });
   element('refresh-transcript').disabled = busy || transcriptReading;
   element('cancel').disabled = !generating;
   element('update-phrase').disabled = busy || !phraseSnapshot;
-  ['characters', 'single-word', 'font-search', 'text-color-hex', 'highlight-color-hex'].concat(appearanceIds).forEach(id => { element(id).disabled = busy || !settingsHistory; });
+  const splitAfter = Number(element('split-after').value), canSplit = !!phraseSnapshot && splitAfter >= 1 && splitAfter < editWords().length;
+  element('split-after').disabled = busy || !phraseSnapshot || editWords().length < 2;
+  element('split-phrase').disabled = busy || !!pendingRun || !canSplit;
+  if (!phraseSnapshot) element('split-preview').textContent = '';
+  ['characters', 'single-word', 'punctuation', 'capitalization', 'protected-words', 'font-search', 'text-color-hex', 'highlight-color-hex'].concat(appearanceIds).forEach(id => { element(id).disabled = busy || !settingsHistory; });
   element('reset-style').disabled = busy || !settingsHistory;
+  element('protected-words').disabled = busy || !settingsHistory || element('capitalization').value === 'keep';
 }
 
 function preview() {
@@ -120,7 +125,7 @@ function preview() {
   const invalid = validateFields(['characters']);
   if (invalid) throw new Error(invalid.message);
   const sample = { segments: [{ words: ['Preview', 'your', 'subtitles.'].map((text, i) => ({ text, start: i * .5, duration: .5 })) }] };
-  const source = planTranscript(loaded ? loaded.data : sample, Number(element('characters').value), element('single-word').checked, loaded ? loaded.context.fps : 30);
+  const source = planTranscript(loaded ? loaded.data : sample, Number(element('characters').value), element('single-word').checked, loaded ? loaded.context.fps : 30, element('punctuation').value, element('capitalization').value, element('protected-words').value);
   const style = appearance();
   const plan = SubtitleLayout.plan(source, style, style.centeredReveal || style.lines === 2 ? measureCaption(style) : null);
   if (loaded) element('summary').textContent = plan.wordCount + ' words · ' + plan.phrases.length + ' phrases';
@@ -201,7 +206,7 @@ function acceptTranscript(json, context, options = {}) {
   loaded = null;
   controls();
   const data = JSON.parse(json.replace(/^\uFEFF/, ''));
-  planTranscript(data, Number(element('characters').value), element('single-word').checked, context.fps);
+  planTranscript(data, Number(element('characters').value), element('single-word').checked, context.fps, element('punctuation').value, element('capitalization').value, element('protected-words').value);
   loaded = { data, context, source: options.source || 'manual' };
   transcriptFresh = options.fresh !== false;
   element('preview-phrase').value = '';
@@ -220,7 +225,7 @@ element('load').addEventListener('click', async () => {
   finally { busy = false; manualChoosing = false; controls(); }
 });
 
-['characters', 'single-word'].forEach(id => element(id).addEventListener('change', () => {
+['characters', 'single-word', 'punctuation', 'capitalization', 'protected-words'].forEach(id => element(id).addEventListener('change', () => {
   try { preview(); recordSettings(id); finishSettingsEdit(); queueSettingsSave(); element('status').textContent = 'Phrase grouping updated.'; }
   catch (error) { element('status').textContent = error.message; }
 }));
@@ -298,7 +303,7 @@ async function editSelected(expression, completed) {
   if (busy) return;
   busy = true; controls();
   try {
-    const result = await host(expression);
+    const result = await host(typeof expression === 'function' ? await expression() : expression);
     if (completed) completed(result);
     element('status').textContent = result.note || 'Phrase loaded. Correct its text below, then update.';
   } catch (error) { element('status').textContent = error.message; }
@@ -315,12 +320,46 @@ element('capture-style').addEventListener('click', () => {
 element('apply-style').addEventListener('click', () => editSelected('YTSubtitle.syncSelectedToParent()'));
 element('read-phrase').addEventListener('click', () => {
   phraseSnapshot = null;
-  return editSelected('YTSubtitle.readPhrase()', result => { phraseSnapshot = result; element('phrase-text').value = result.text; });
+  return editSelected('YTSubtitle.readPhrase()', result => {
+    phraseSnapshot = result; element('phrase-text').value = result.text;
+    element('split-after').value = ''; renderSplitOptions();
+  });
 });
-element('update-phrase').addEventListener('click', () => {
+function editWords() { return element('phrase-text').value.trim().split(/\s+/).filter(Boolean); }
+function updateSplitPreview() {
+  const words = editWords(), after = Number(element('split-after').value);
+  element('split-preview').textContent = after > 0 && after < words.length ? '1: ' + words.slice(0, after).join(' ') + ' | 2: ' + words.slice(after).join(' ') : 'A phrase needs at least two words to split.';
+  controls();
+}
+function renderSplitOptions() {
+  const words = editWords(), select = element('split-after'), previous = Number(select.value);
+  let after = previous >= 1 && previous < words.length ? previous : words.findIndex((word, i) => i < words.length - 1 && /[.!?][”’"')\]}]*$/u.test(word)) + 1;
+  if (after < 1) after = 1;
+  select.innerHTML = '';
+  words.slice(0, -1).forEach((word, i) => {
+    const option = document.createElement('option'); option.value = String(i + 1); option.textContent = 'After word ' + (i + 1) + ': ' + word; select.appendChild(option);
+  });
+  select.value = words.length > 1 ? String(after) : '';
+  updateSplitPreview();
+}
+element('phrase-text').addEventListener('input', renderSplitOptions);
+element('split-after').addEventListener('change', updateSplitPreview);
+function savePhrase(split = false) {
   if (!phraseSnapshot) return;
-  return editSelected('YTSubtitle.updatePhrase(' + argument({ ...phraseSnapshot, text: element('phrase-text').value }) + ')');
-});
+  if (split && pendingRun) { element('status').textContent = 'Finish or discard the paused generation before splitting phrases.'; return; }
+  return editSelected(async () => {
+    const current = await host('YTSubtitle.readPhrase()');
+    if (!SubtitleIdentity.same(current.context, phraseSnapshot.context) || current.prefix !== phraseSnapshot.prefix) throw new Error('Selection changed. Read the selected phrase again.');
+    const text = element('phrase-text').value, splitAfter = Number(element('split-after').value);
+    const args = [text, current.layoutText || current.text, current.graphics, element('default-layout').checked, measureCaption];
+    const edits = split ? SubtitleLayout.split(...args, splitAfter) : SubtitleLayout.edit(...args);
+    const change = { ...current, text, edits };
+    if (split) change.splitAfter = splitAfter;
+    return 'YTSubtitle.updatePhrase(' + argument(change) + ')';
+  }, split ? () => { phraseSnapshot = null; element('phrase-text').value = ''; renderSplitOptions(); } : null);
+}
+element('update-phrase').addEventListener('click', () => savePhrase());
+element('split-phrase').addEventListener('click', () => savePhrase(true));
 
 function updateAppearance(group) {
   try {
@@ -334,7 +373,7 @@ function updateAppearance(group) {
 element('reset-style').addEventListener('click', () => {
   if (busy || !settingsHistory) return;
   try {
-    applySettings({ appearance: { ...SubtitleAppearance.defaults(), lines: Number(element('max-lines').value) }, characters: Number(element('characters').value), singleWord: element('single-word').checked });
+    applySettings({ appearance: { ...SubtitleAppearance.defaults(), lines: Number(element('max-lines').value) }, characters: Number(element('characters').value), singleWord: element('single-word').checked, punctuation: element('punctuation').value, capitalization: element('capitalization').value, protectedWords: element('protected-words').value });
     recordSettings('reset-style'); finishSettingsEdit(); queueSettingsSave();
     element('status').textContent = 'Default style applied: Times New Roman, plain word reveal, bottom-center.';
   } catch (error) { element('status').textContent = error.message; }
@@ -385,10 +424,16 @@ renderFonts();
 function currentSettings() {
   const characters = Number(element('characters').value);
   if (!Number.isInteger(characters) || characters < 1 || characters > 200) throw new Error('Choose a valid phrase length.');
-  return { appearance: appearance(), characters, singleWord: element('single-word').checked };
+  return { appearance: appearance(), characters, singleWord: element('single-word').checked, punctuation: element('punctuation').value, capitalization: element('capitalization').value, protectedWords: element('protected-words').value };
 }
 function applySettings(settings) {
   const style = SubtitleAppearance.validate(settings.appearance);
+  const punctuation = settings.punctuation === undefined ? 'keep' : settings.punctuation;
+  const capitalization = settings.capitalization === undefined ? 'keep' : settings.capitalization;
+  const protectedWords = settings.protectedWords === undefined ? '' : settings.protectedWords;
+  if (!['keep', 'sentence-starts'].includes(capitalization)) throw new Error('Saved capitalization option was invalid.');
+  if (typeof protectedWords !== 'string' || protectedWords.length > 10000) throw new Error('Saved protected words were invalid.');
+  if (!['keep', 'full-stops', 'commas', 'full-stops-and-commas', 'all'].includes(punctuation)) throw new Error('Saved punctuation option was invalid.');
   if (!Number.isInteger(settings.characters) || settings.characters < 1 || settings.characters > 200 || typeof settings.singleWord !== 'boolean') throw new Error('Saved phrase settings were invalid.');
   if (!fontCatalog.some(font => font.postscript === style.font)) fontCatalog.push({ postscript: style.font, label: style.font, family: style.font, style: 'Regular' });
   element('font-search').value = ''; renderFonts();
@@ -398,6 +443,8 @@ function applySettings(settings) {
   element('alignment').value = style.alignment;
   element('default-layout').checked = style.centeredReveal; element('max-lines').value = style.lines;
   element('characters').value = settings.characters; element('single-word').checked = settings.singleWord;
+  element('punctuation').value = punctuation;
+  element('capitalization').value = capitalization; element('protected-words').value = protectedWords;
   preview();
 }
 function queueSettingsSave() { clearTimeout(settingsTimer); settingsTimer = setTimeout(() => { void sessions.save(); }, 500); }

@@ -1,8 +1,10 @@
 (function (root) {
   function state(phraseText, count, style, measure) {
     var words = phraseText.replace(/^\s+|\s+$/g, '').split(/\s+/), split = words.length, best = Infinity;
+    var rows = phraseText.split(/\r\n|\r|\n/);
     function width(text) { var value = measure(text); if (typeof value !== 'number' || !isFinite(value) || value < 0) throw new Error('Could not measure subtitle text.'); return value; }
-    if (style.lines === 2) for (var i = 1; i < words.length; i++) {
+    if (style.lines === 2 && rows.length === 2) split = rows[0].replace(/^\s+|\s+$/g, '').split(/\s+/).length;
+    else if (style.lines === 2) for (var i = 1; i < words.length; i++) {
       var score = Math.abs(width(words.slice(0, i).join(' ')) - width(words.slice(i).join(' ')));
       if (score < best) { best = score; split = i; }
     }
@@ -35,6 +37,34 @@
     for (var i = 0; i < 2; i++) if (typeof value.offset[i] !== 'number' || !isFinite(value.offset[i]) || Math.abs(value.offset[i]) > 10) throw new Error('Invalid subtitle layout position.');
     return value;
   }
-  var api = { state: state, plan: plan, validate: validate };
+  function edit(text, previous, graphics, centeredReveal, measureFont) {
+    text = text.replace(/^\s+|\s+$/g, '');
+    if (text.split(/\r\n|\r|\n/).length > 2) throw new Error('A phrase can contain at most two lines.');
+    if (!text || text.split(/\s+/).length !== graphics.length) throw new Error('This phrase has ' + graphics.length + ' timed graphics. Enter that many words, or duplicate/delete word graphics on the timeline first.');
+    var edits = [], oldLines = /[\r\n]/.test(previous) ? 2 : 1;
+    for (var i = 0; i < graphics.length; i++) {
+      var graphic = graphics[i], nativeLayout = validate(graphic.layout), measure = measureFont(graphic);
+      var style = { alignment: { 0: 'left', 50: 'center', 100: 'right' }[nativeLayout.anchorX], size: graphic.height, x: 50, y: 50, centeredReveal: centeredReveal, lines: oldLines };
+      var before = state(previous, i + 1, style, measure);
+      style.lines = /[\r\n]/.test(text) ? 2 : oldLines;
+      var after = state(text, i + 1, style, measure);
+      after.offset = [nativeLayout.offset[0] + after.offset[0] - before.offset[0], nativeLayout.offset[1] + after.offset[1] - before.offset[1]];
+      edits.push({ text: after.text, layout: validate(after) });
+    }
+    return edits;
+  }
+  function split(text, previous, graphics, centeredReveal, measureFont, after) {
+    if (typeof after !== 'number' || !isFinite(after) || after % 1 || after < 1 || after >= graphics.length) throw new Error('Choose a split between two words.');
+    var rows = text.replace(/^\s+|\s+$/g, '').split(/\r\n|\r|\n/), words = text.replace(/^\s+|\s+$/g, '').split(/\s+/);
+    if (rows.length > 2) throw new Error('A phrase can contain at most two lines.');
+    var breakAt = rows.length === 2 ? rows[0].replace(/^\s+|\s+$/g, '').split(/\s+/).length : words.length;
+    function part(start, end) {
+      if (breakAt > start && breakAt < end) return words.slice(start, breakAt).join(' ') + '\r' + words.slice(breakAt, end).join(' ');
+      return words.slice(start, end).join(' ');
+    }
+    return edit(part(0, after), previous, graphics.slice(0, after), centeredReveal, measureFont)
+      .concat(edit(part(after, words.length), previous, graphics.slice(after), centeredReveal, measureFont));
+  }
+  var api = { state: state, plan: plan, validate: validate, edit: edit, split: split };
   if (typeof module !== 'undefined') module.exports = api; else root.SubtitleLayout = api;
 }(typeof $ !== 'undefined' && $.global ? $.global : this));

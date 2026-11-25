@@ -3,9 +3,9 @@ var YTSubtitle = (function () {
         // The first manifest-loaded JSX cannot reliably use $.fileName to locate its dependencies.
         if (typeof JSON === 'undefined') $.evalFile(new File(extensionPath + '/vendor/json2.js'));
         if (typeof SubtitleAppearance === 'undefined' || SubtitleAppearance.defaults().lines === undefined || SubtitleAppearance.defaults().shadow !== undefined) $.evalFile(new File(extensionPath + '/appearance.js'));
-        if (typeof SubtitleLayout === 'undefined') $.evalFile(new File(extensionPath + '/layout.js'));
+        if (typeof SubtitleLayout === 'undefined' || !SubtitleLayout.split) $.evalFile(new File(extensionPath + '/layout.js'));
         if (typeof SubtitleIdentity === 'undefined') $.evalFile(new File(extensionPath + '/identity.js'));
-        if (typeof createSubtitleBridge === 'undefined') $.evalFile(new File(extensionPath + '/bridge.jsx'));
+        if (typeof createSubtitleBridge === 'undefined' || createSubtitleBridge.apiVersion !== 2) $.evalFile(new File(extensionPath + '/bridge.jsx'));
         if (!bridge) bridge = createSubtitleBridge(context);
     }
     var bridge = null;
@@ -129,7 +129,7 @@ var YTSubtitle = (function () {
                 for (var clipNumber = 0; clipNumber < sourceClips.numItems; clipNumber++) if (/^Subtitle \d+: /.test(sourceClips[clipNumber].name)) throw new Error('This sequence already contains generated subtitles. Resume the unfinished run, or remove the previous generated graphics before starting again.');
             }
             var sequence = source;
-            generation = { sequence: sequence, projectId: current.projectId, projectPath: current.projectPath, templatePath: new File(options.templatePath).fsName, trackIndex: trackIndex, count: 0, lastEnd: -1, projectItem: null, appearance: appearance, written: [] };
+            generation = { sequence: sequence, context: current, phraseLayouts: {}, projectId: current.projectId, projectPath: current.projectPath, templatePath: new File(options.templatePath).fsName, trackIndex: trackIndex, count: 0, lastEnd: -1, projectItem: null, appearance: appearance, written: [] };
             return JSON.stringify({ ok: true, sequenceId: sequence.sequenceID, sequenceName: sequence.name, trackIndex: trackIndex });
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) }); }
     }
@@ -173,12 +173,18 @@ var YTSubtitle = (function () {
                 if (Math.abs(clip.start.seconds - at.seconds) > ticksPerFrame / 254016000000 / 4) throw new Error('Premiere placed the reused subtitle at an unexpected time.');
                 clip.end = timeAtTicks(state.endFrame * ticksPerFrame);
                 configureGraphic(clip, state.text, generation.appearance, state.layout);
-                clip.name = 'Subtitle ' + (state.phraseIndex + 1) + ': ' + state.text.replace(/\r\n|\r|\n/g, ' ');
+                var prefix = 'Subtitle ' + (state.phraseIndex + 1) + ': ';
+                clip.name = prefix + state.text.replace(/\r\n|\r|\n/g, ' ');
+                var reference = generation.phraseLayouts[prefix] || { text: '', ids: [], graphics: [] };
+                reference.text = state.phraseText || state.text;
+                if (state.text.split(/\s+/).length === reference.text.split(/\s+/).length) reference.text = state.text;
+                reference.ids.push(clip.nodeId); reference.graphics.push(phraseGraphics({ clips: [clip] })[0]); generation.phraseLayouts[prefix] = reference;
                 generation.written.push({ id: clip.nodeId, start: clip.start.seconds, end: clip.end.seconds });
                 generation.lastEnd = state.endFrame;
                 generation.count++;
                 report.inserted++;
             }
+            if (report.inserted) bridge.writePhraseLayouts(generation.context, generation.phraseLayouts);
             report.ok = true;
             report.total = generation.count;
         } catch (error) { report.error = String(error.message || error); generation = null; }
@@ -388,12 +394,49 @@ var YTSubtitle = (function () {
         return { prefix: prefix, clips: clips };
     }
 
+    function phraseGraphics(phrase) {
+        var graphics = [], names = ['Anchor X', 'Anchor Y', 'Paragraph Alignment', 'Offset', 'Size', 'Line Spacing'];
+        for (var i = 0; i < phrase.clips.length; i++) {
+            var clip = phrase.clips[i], properties = graphicProperties(clip);
+            var textParameter = properties.getParamForDisplayName('Text'), text = JSON.parse(textParameter.getValue()), values = {};
+            if (typeof text.textEditValue !== 'string' || textParameter.isTimeVarying() || !text.fontEditValue || text.fontEditValue.length !== 1 || !text.fontSizeEditValue || text.fontSizeEditValue.length !== 1 || !text.fontTextRunLength || text.fontTextRunLength.length !== 1) throw new Error('Phrase text must use one static font and size.');
+            for (var j = 0; j < names.length; j++) {
+                var control = properties.getParamForDisplayName(names[j]);
+                if (!control || control.isTimeVarying()) throw new Error('Phrase layout has unsupported or animated controls.');
+                values[names[j]] = control.getValue();
+            }
+            var size = text.fontSizeEditValue[0], scale = values.Size;
+            if (typeof size !== 'number' || !isFinite(size) || size <= 0 || !scale || scale.length !== 2 || !isFinite(scale[0]) || !isFinite(scale[1]) || scale[0] <= 0 || scale[1] <= 0) throw new Error('Phrase font scale is unsupported.');
+            graphics.push({ id: clip.nodeId, text: text.textEditValue, font: text.fontEditValue[0], size: size * scale[0] * 1920 / 100, height: size * scale[1] * 1080 / 100, lineSpacing: values['Line Spacing'], layout: { anchorX: values['Anchor X'], anchorY: values['Anchor Y'], paragraph: values['Paragraph Alignment'], offset: values.Offset } });
+        }
+        return graphics;
+    }
+
     function readPhrase() {
         try {
             var current = context();
             var phrase = selectedPhrase();
-            var text = JSON.parse(graphicProperties(phrase.clips[phrase.clips.length - 1]).getParamForDisplayName('Text').getValue()).textEditValue;
-            return JSON.stringify({ ok: true, context: current, prefix: phrase.prefix, text: text, wordCount: phrase.clips.length });
+            var graphics = phraseGraphics(phrase), text = graphics[0].text;
+            // A duplicated prefix can be the last clip without containing the complete phrase.
+            for (var i = 1; i < graphics.length; i++) if (graphics[i].text.split(/\s+/).length > text.split(/\s+/).length) text = graphics[i].text;
+            var versions = bridge.readPhraseLayouts(current)[phrase.prefix] || [], reference = null, ids = [];
+            for (var j = 0; j < graphics.length; j++) ids.push(graphics[j].id);
+            // Match native state so timeline Undo and reopening an older save recover its reference.
+            for (var v = versions.length - 1; v >= 0 && !reference; v--) {
+                var candidate = versions[v], known = false, matches = true;
+                if (!candidate || typeof candidate.text !== 'string' || !candidate.graphics || candidate.text.split(/\s+/).length < text.split(/\s+/).length) continue;
+                for (var g = 0; g < graphics.length; g++) for (var k = 0; k < candidate.graphics.length; k++) if (graphics[g].id === candidate.graphics[k].id) {
+                    known = true;
+                    if (JSON.stringify(graphics[g]) !== JSON.stringify(candidate.graphics[k])) matches = false;
+                }
+                if (known && matches) reference = candidate;
+            }
+            if (!reference) {
+                reference = { text: text, ids: ids, graphics: graphics };
+                var entries = {}; entries[phrase.prefix] = reference;
+                bridge.writePhraseLayouts(current, entries);
+            }
+            return JSON.stringify({ ok: true, context: current, prefix: phrase.prefix, text: text, layoutText: reference.text, wordCount: phrase.clips.length, graphics: graphics });
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) }); }
     }
 
@@ -408,6 +451,30 @@ var YTSubtitle = (function () {
             if (rows.length > 2) throw new Error('A phrase can contain at most two lines.');
             var words = raw.split(/\s+/);
             if (!words[0] || words.length !== phrase.clips.length) throw new Error('This phrase has ' + phrase.clips.length + ' timed graphics. Enter that many words, or duplicate/delete word graphics on the timeline first.');
+            var splitting = options.splitAfter !== undefined, splitAfter = splitting ? options.splitAfter : words.length, secondPrefix = null;
+            if (splitting) {
+                if (typeof splitAfter !== 'number' || !isFinite(splitAfter) || splitAfter % 1 || splitAfter < 1 || splitAfter >= words.length) throw new Error('Choose a split between two words.');
+                if (!options.edits) throw new Error('Splitting requires measured phrase layouts.');
+                var sequence = app.project.activeSequence, maxPhrase = 0;
+                for (var t = 0; t < sequence.videoTracks.numTracks; t++) {
+                    var trackClips = sequence.videoTracks[t].clips;
+                    for (var c = 0; c < trackClips.numItems; c++) {
+                        var match = /^Subtitle (\d+): /.exec(trackClips[c].name);
+                        if (match) maxPhrase = Math.max(maxPhrase, Number(match[1]));
+                    }
+                }
+                if (maxPhrase >= 9007199254740991) throw new Error('Phrase identifiers exceed the supported range.');
+                secondPrefix = 'Subtitle ' + (maxPhrase + 1) + ': ';
+            }
+            if (options.edits) {
+                if (JSON.stringify(options.graphics) !== JSON.stringify(phraseGraphics(phrase))) throw new Error('Phrase graphics changed. Read the selected phrase again.');
+                if (options.edits.length !== phrase.clips.length) throw new Error('Phrase layout count does not match its timed graphics.');
+                for (var e = 0; e < options.edits.length; e++) {
+                    var edit = options.edits[e];
+                    if (!edit || typeof edit.text !== 'string' || edit.text.replace(/\s+/g, ' ') !== words.slice(e < splitAfter ? 0 : splitAfter, e + 1).join(' ') || edit.text.split(/\r\n|\r|\n/).length > 2) throw new Error('Invalid phrase layout text.');
+                    SubtitleLayout.validate(edit.layout);
+                }
+            }
             for (var i = 0; i < phrase.clips.length; i++) {
                 var text = JSON.parse(graphicProperties(phrase.clips[i]).getParamForDisplayName('Text').getValue());
                 if (typeof text.textEditValue !== 'string' || !text.fontTextRunLength || text.fontTextRunLength.length !== 1) throw new Error('Unsupported phrase text formatting.');
@@ -417,15 +484,30 @@ var YTSubtitle = (function () {
             for (var j = 0; j < phrase.clips.length; j++) {
                 var prefixText = words.slice(0, Math.min(j + 1, breakAt)).join(' ');
                 if (j + 1 > breakAt) prefixText += '\r' + words.slice(breakAt, j + 1).join(' ');
+                if (options.edits) {
+                    var layout = options.edits[j].layout, properties = graphicProperties(phrase.clips[j]);
+                    prefixText = options.edits[j].text;
+                    setControl(properties, 'Anchor X', layout.anchorX);
+                    setControl(properties, 'Anchor Y', layout.anchorY);
+                    setControl(properties, 'Paragraph Alignment', layout.paragraph);
+                    setControl(properties, 'Offset', layout.offset);
+                }
                 changeText(graphicProperties(phrase.clips[j]).getParamForDisplayName('Text'), prefixText);
-                phrase.clips[j].name = phrase.prefix + prefixText.replace(/\r/g, ' ');
+                phrase.clips[j].name = (j < splitAfter ? phrase.prefix : secondPrefix) + prefixText.replace(/\r/g, ' ');
                 updated++;
             }
-            return JSON.stringify({ ok: true, note: 'Updated ' + updated + ' word graphics. Their timing and individual styles are preserved.' });
+            var entries = {}, boundaries = splitting ? [0, splitAfter, phrase.clips.length] : [0, phrase.clips.length];
+            for (var part = 0; part < boundaries.length - 1; part++) {
+                var graphics = phraseGraphics({ clips: phrase.clips.slice(boundaries[part], boundaries[part + 1]) }), ids = [];
+                for (var n = 0; n < graphics.length; n++) ids.push(graphics[n].id);
+                entries[part === 0 ? phrase.prefix : secondPrefix] = { text: graphics[graphics.length - 1].text, ids: ids, graphics: graphics };
+            }
+            bridge.writePhraseLayouts(current, entries);
+            return JSON.stringify({ ok: true, note: splitting ? 'Split into two phrases. Timing and individual styles are preserved. Select a graphic and read either phrase to edit it.' : 'Updated ' + updated + ' word graphics. Their timing and individual styles are preserved.' });
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) + ' Updated ' + updated + ' graphics before stopping.' }); }
     }
 
-    return { apiVersion: 7, initialize: initialize, inspect: inspect, createProof: createProof, getContext: getContext, loadTranscript: loadTranscript, beginGeneration: beginGeneration, insertBatch: insertBatch, captureStyle: captureStyle, applyStyle: applyStyle, setParentFromPlayhead: setParentFromPlayhead, syncSelectedToParent: syncSelectedToParent, readPhrase: readPhrase, updatePhrase: updatePhrase,
+    return { apiVersion: 10, initialize: initialize, inspect: inspect, createProof: createProof, getContext: getContext, loadTranscript: loadTranscript, beginGeneration: beginGeneration, insertBatch: insertBatch, captureStyle: captureStyle, applyStyle: applyStyle, setParentFromPlayhead: setParentFromPlayhead, syncSelectedToParent: syncSelectedToParent, readPhrase: readPhrase, updatePhrase: updatePhrase,
         requestTranscript: function (context) { return bridge.requestTranscript(context); },
         pollTranscript: function (id) { return bridge.pollTranscript(id); },
         readSession: function (context) { return bridge.readSession(context); },

@@ -48,3 +48,16 @@ test('cached settings are scoped to project path and sequence, and corrupt snaps
   assert.equal(JSON.parse(f.bridge.readSession(a)).session, null);
   assert.equal(JSON.parse(f.bridge.writeSession({ ...session, context: { ...a, sequenceId: '../outside' } })).ok, false);
 });
+
+test('phrase layout references persist independently of settings and stay scoped to the sequence', () => {
+  const f = fixture(), entry = { text: 'one two\rthree four', ids: ['clip-1', 'clip-2'] };
+  f.bridge.writePhraseLayouts(a, { 'Subtitle 1: ': entry });
+  assert.deepEqual(JSON.parse(JSON.stringify(f.bridge.readPhraseLayouts(a))), { 'Subtitle 1: ': [entry] });
+  assert.deepEqual(JSON.parse(JSON.stringify(f.bridge.readPhraseLayouts({ ...a, sequenceId: 'other' }))), {});
+  const session = { schema: 1, context: a, settings: { appearance: appearance.defaults(), characters: 24, singleWord: false }, source: 'premiere', json: '{}' };
+  f.bridge.writeSession(session);
+  assert.equal(f.bridge.readPhraseLayouts(a)['Subtitle 1: '][0].text, entry.text);
+  f.bridge.writePhraseLayouts(a, { 'Subtitle 2: ': { text: 'another phrase', ids: ['clip-3'] } });
+  assert.equal(f.bridge.readPhraseLayouts(a)['Subtitle 1: '][0].text, entry.text);
+  assert.throws(() => f.bridge.writePhraseLayouts({ ...a, sequenceId: '../outside' }, {}), /identity/i);
+});

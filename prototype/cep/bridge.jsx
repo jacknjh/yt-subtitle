@@ -94,5 +94,28 @@ function createSubtitleBridge(getContext) {
             return JSON.stringify({ ok: true });
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) }); }
     }
-    return { requestTranscript: requestTranscript, pollTranscript: pollTranscript, readSession: readSession, writeSession: writeSession };
+    function phraseLayoutFile(context, create) {
+        return new File(sessionFile(context, create).fsName.replace(/\.json$/, '.phrases.json'));
+    }
+    function readPhraseLayouts(context) {
+        var file = phraseLayoutFile(context, false);
+        if (file.exists) try {
+            var saved = read(file);
+            if (saved.schema === 1 && SubtitleIdentity.same(saved.context, context) && saved.phrases && typeof saved.phrases === 'object') return saved.phrases;
+        } catch (invalidCache) {}
+        return {};
+    }
+    function writePhraseLayouts(context, entries) {
+        var file = phraseLayoutFile(context, true), phrases = readPhraseLayouts(context);
+        for (var prefix in entries) if (entries.hasOwnProperty(prefix)) {
+            var entry = entries[prefix];
+            if (!/^Subtitle \d+: $/.test(prefix) || !entry || typeof entry.text !== 'string' || !entry.text.length || entry.text.length > 10000 || !entry.ids || !entry.ids.length) throw new Error('Invalid phrase layout reference.');
+            var versions = Object.prototype.toString.call(phrases[prefix]) === '[object Array]' ? phrases[prefix] : [];
+            if (!versions.length || JSON.stringify(versions[versions.length - 1]) !== JSON.stringify(entry)) versions.push(entry);
+            phrases[prefix] = versions;
+        }
+        write(file, { schema: 1, context: context, phrases: phrases });
+    }
+    return { requestTranscript: requestTranscript, pollTranscript: pollTranscript, readSession: readSession, writeSession: writeSession, readPhraseLayouts: readPhraseLayouts, writePhraseLayouts: writePhraseLayouts };
 }
+createSubtitleBridge.apiVersion = 2;

@@ -126,6 +126,9 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 <div class="field"><label for="max-lines">Lines per phrase</label><select id="max-lines"><option value="1">1 line</option><option value="2">Up to 2 lines</option></select></div>
 <label class="check"><input id="single-word" type="checkbox"> One word at a time</label></div>
 <p class="hint">Whole words. Sentences and pauses may split earlier.</p>
+<div class="field"><label for="punctuation">Punctuation</label><select id="punctuation" aria-describedby="punctuation-hint"><option value="keep">Keep all</option><option value="full-stops">Remove full stops</option><option value="commas">Remove commas</option><option value="full-stops-and-commas">Remove full stops and commas</option><option value="all">Remove all punctuation</option></select><p id="punctuation-hint" class="hint">Applies to new subtitles. Remove all also removes apostrophes and hyphens.</p></div>
+<div class="field"><label for="capitalization">Capitalization</label><select id="capitalization" aria-describedby="capitalization-hint"><option value="keep">Keep original</option><option value="sentence-starts">Lowercase sentence starts (English)</option></select><p id="capitalization-hint" class="hint">Offline detection preserves recognized names, days, months, acronyms and I. Check the preview for unfamiliar names.</p></div>
+<div class="field"><label for="protected-words">Protected words</label><input id="protected-words" type="text" maxlength="10000" placeholder="e.g. Apple, Sunway, Merdeka" aria-describedby="protected-words-hint"><p id="protected-words-hint" class="hint">Separate words with commas or spaces to preserve their original capitalization.</p></div>
 <details><summary>First phrases</summary><pre id="preview" aria-label="First five phrases"></pre></details>
 </div>
 </section>
@@ -174,6 +177,8 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 <button id="read-phrase">Read selected phrase</button>
 <div class="field" style="margin-top:12px"><label for="phrase-text">Phrase text</label><textarea id="phrase-text" rows="3"></textarea></div>
 <button id="update-phrase" disabled>Update phrase text</button>
+<div class="field" style="margin-top:12px"><label for="split-after">Split phrase after</label><select id="split-after" disabled aria-describedby="split-hint split-preview"></select><p id="split-hint" class="hint">Choose the last word of the first phrase. Finish or discard paused generation before splitting.</p><p id="split-preview" class="hint" aria-live="polite"></p></div>
+<button id="split-phrase" disabled>Split into two phrases</button>
 </div>
 </section>
 <section id="panel-help" role="tabpanel" aria-labelledby="tab-help" tabindex="0" hidden>
@@ -195,7 +200,8 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 </dl><p class="hint">One unfinished run is kept while this panel remains open. Closing the panel or Premiere loses resumable progress.</p></details>
 <details class="help-topic"><summary>Edit graphics on the timeline</summary><dl>
 <dt>Set parent and Sync selected</dt><dd>Place the playhead over a generated graphic and set it as parent. Select destination graphics, then sync. Sync reads the parent’s latest appearance while preserving destination text and timing. Click Sync again after later parent edits; it is not a continuous link. Added effects such as S_Shake, Motion, Transform and Drop Shadow are preserved on destinations but are not copied. Keyframed template style controls block Sync.</dd>
-<dt>Read and Update phrase</dt><dd>Select a generated graphic and read its phrase. Edit the text, then update to rewrite its word graphics while keeping their positions. Duplicate or delete word graphics first when changing the word count.</dd>
+<dt>Read and Update phrase</dt><dd>Select a generated graphic and read its phrase. Edit the text, then update. Alignment is recalculated using each graphic’s font and scale; the current Default setting controls whether the completed phrase stays centered. Timing and individual styles are preserved. Duplicate or delete word graphics first when changing the word count. For older output, read the intact phrase once before deleting its final graphic.</dd>
+<dt>Split a phrase</dt><dd>Read the phrase, choose its split point under Split phrase after, then check the two-part preview and click Split into two phrases. Corrected text is applied at the same time. Each half gets independent alignment and word reveal while preserving the existing graphics’ styles and timing. Read either half to edit or split it again. Finish or discard paused generation first.</dd>
 </dl></details>
 <details class="help-topic"><summary>Transcript or connection problems</summary><dl>
 <dt>Refresh from Premiere</dt><dd>Check that the intended timeline is active and has a transcript. Click Refresh in Generate. If the reader cannot connect, close and reopen this panel, then retry.</dd>
@@ -209,5 +215,5 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 <p id="progress-label" class="muted"></p>
 <p id="status" role="status" aria-live="polite">Connecting to the active timeline. Choose appearance in the Style tab.</p>
 </footer>
-<script src="config.js"></script><script src="planner.js"></script><script src="appearance.js"></script><script src="layout.js"></script><script src="scrub.js"></script><script src="history.js"></script><script src="identity.js"></script><script src="sessions.js"></script><script src="font-data.js"></script><script src="main.js"></script>
+<script src="config.js"></script><script src="vendor/compromise.js"></script><script src="planner.js"></script><script src="appearance.js"></script><script src="layout.js"></script><script src="scrub.js"></script><script src="history.js"></script><script src="identity.js"></script><script src="sessions.js"></script><script src="font-data.js"></script><script src="main.js"></script>
 </body></html>

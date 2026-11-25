@@ -40,3 +40,50 @@ test('line balancing uses rendered width and leaves single words intact', () => 
   assert.equal(result.text, 'WW\ra b c d');
   assert.equal(layout.state('Longword', 1, { ...appearance.defaults(), lines: 2 }, width).text, 'Longword');
 });
+
+test('phrase edits remeasure the reserved block and keep individual styles and positions', () => {
+  for (const alignment of ['left', 'center', 'right']) for (const centeredReveal of [false, true]) {
+    const style = { ...appearance.defaults(), alignment, centeredReveal, lines: 2 };
+    const oldText = 'one two\rthree four';
+    const graphics = [1, 2, 3, 4].map(count => ({ font: style.font, size: 85, height: 85, layout: layout.state(oldText, count, style, width) }));
+    graphics[0].layout.offset[0] += .1;
+    const before = JSON.stringify(graphics);
+    const edits = layout.edit('much longer\nnew words', oldText, graphics, centeredReveal, () => width);
+    const expected = layout.state('much longer new words', 4, style, width);
+    assert.equal(edits[3].text, 'much longer\rnew words');
+    assert(Math.abs(edits[3].layout.offset[0] - expected.offset[0]) < 1e-9);
+    assert(Math.abs(edits[0].layout.offset[0] - edits[3].layout.offset[0] - .1) < 1e-9);
+    assert.equal(JSON.stringify(graphics), before);
+    assert.equal(edits[0].layout.anchorY, 0);
+  }
+});
+
+test('phrase edits reserve a new second line and reject a missing timed graphic', () => {
+  const style = { ...appearance.defaults(), alignment: 'left', centeredReveal: true };
+  const graphics = [1, 2].map(count => ({ font: style.font, size: 85, height: 85, layout: layout.state('Hello world', count, style, width) }));
+  const edits = layout.edit('Hello\nfriend', 'Hello world', graphics, true, () => width);
+  assert.equal(edits[0].layout.anchorY, 0);
+  assert(Math.abs(edits[0].layout.offset[1] - (.4 - 85 * 1.55 / 1080)) < 1e-9);
+  assert.equal(edits[1].text, 'Hello\rfriend');
+  assert.throws(() => layout.edit('Hello my friend', 'Hello world', graphics, true, () => width), /timed graphics/);
+});
+
+test('splitting restarts word reveal and lays out each half without changing graphic styles', () => {
+  for (const alignment of ['left', 'center', 'right']) for (const centeredReveal of [false, true]) for (const lines of [1, 2]) {
+    const style = { ...appearance.defaults(), alignment, centeredReveal, lines };
+    const previous = layout.state('We finished now we start', 5, style, width).text;
+    const graphics = [1, 2, 3, 4, 5].map(count => ({ font: style.font, size: 85, height: 85, layout: layout.state(previous, count, style, width) }));
+    const before = JSON.stringify(graphics);
+    const edits = layout.split('We finished. Now we start.', previous, graphics, centeredReveal, () => width, 2);
+    const first = layout.state('We finished.', 2, style, width), second = layout.state('Now we start.', 3, style, width);
+    assert.equal(edits[0].text, 'We'); assert.equal(edits[2].text, 'Now');
+    assert.equal(edits[1].text, first.text); assert.equal(edits[4].text, second.text);
+    for (let i = 0; i < edits.length; i++) {
+      const expected = i < 2 ? first : second;
+      assert(Math.abs(edits[i].layout.offset[0] - expected.offset[0]) < 1e-9);
+      assert(Math.abs(edits[i].layout.offset[1] - expected.offset[1]) < 1e-9);
+    }
+    assert.equal(JSON.stringify(graphics), before);
+    for (const cut of [0, 5, 1.5, NaN]) assert.throws(() => layout.split('We finished now we start', previous, graphics, centeredReveal, () => width, cut), /split/i);
+  }
+});

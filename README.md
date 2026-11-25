@@ -65,12 +65,18 @@ Open the extension whenever you work in Premiere. A new project does not need a 
 | --- | --- |
 | **Generate** | Read or refresh the transcript, set phrase length and line count, inspect the first phrases. |
 | **Style** | Preview appearance; expand Typography, Colors, Position or Animation as needed. Drag numeric values or click to type. |
-| **Edit** | Set a generated graphic under the playhead as parent, sync selected graphics, or read and update a phrase. |
+| **Edit** | Set a generated graphic under the playhead as parent, sync selected graphics, or read, update and split a phrase. |
 | **Help** | Expand task-based instructions and troubleshooting. |
 
 Add an **empty top video track** before generating. Output goes into the active sequence, without making a duplicate sequence.
 
+Choose **Punctuation** in Generate to keep all punctuation (default), remove full stops, commas, both, or all punctuation. Removing all includes apostrophes and hyphens. Preview and new graphics use this choice; word timing and sentence breaks are preserved.
+
+Choose **Capitalization → Lowercase sentence starts (English)** to remove sentence-start capitalization while preserving recognized names, days, months, acronyms and “I.” Detection runs offline and can miss unfamiliar names or brands. Add exceptions to **Protected words**, separated by commas or spaces, to keep their original capitalization. Keep original is the default; this setting applies to previews and newly generated graphics.
+
 Settings and transcript snapshots are remembered per project and sequence. Automatic transcripts refresh before generation; use **Refresh** after corrections. A manual JSON choice stays manual until you refresh from Premiere.
+
+To separate a phrase that runs across two sentences, use **Edit → Read selected phrase**, choose the word under **Split phrase after**, check the two-part preview, then click **Split into two phrases**. Each half gets its own alignment and word reveal, using the existing graphics and their timing. You can also correct the text before splitting. Read either resulting phrase to edit or split it again; finish or discard any paused generation first.
 
 **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo panel settings. While typing, fields retain normal text undo. Panel history lasts while the panel is open; timeline operations use Premiere's own undo.
 
@@ -91,6 +97,7 @@ See the [compatibility record](docs/premiere-compatibility.md) for the evidence 
 - **Parent Sync copies static template style.** It preserves destination text and timing and only changes selected graphics. Added effects such as S_Shake, Motion, Transform and Drop Shadow are not copied; existing destination effects remain. Keyframed template style controls block Sync. Use Premiere's Paste Attributes for separate effects.
 - **Resume lasts for the open panel.** Pause finishes the current batch; switching sequences also pauses. Return to the original sequence and resume before moving its generated subtitle clips. Closing the panel or Premiere loses continuation; completed graphics remain.
 - **Phrase corrections retain clip boundaries.** Read a selected generated phrase, edit its text, then update. Duplicate or delete word graphics first if changing the word count.
+- **Removing the final word keeps its layout reference.** References are saved locally per project and sequence when generating, reading or updating a phrase. For older output, Read the intact phrase once before deleting its final graphic; that clip may contain the only complete phrase text. Removing graphics keeps the remaining clips' timing, including any gaps you leave.
 - **The template and preview have defined scope.** The tested template is landscape; portrait layouts and arbitrary MOGRTs are unverified. Local-font measurements can differ slightly from Premiere. There is no text-shadow toggle or automatic per-word pop.
 
 This is usable on the tested setup, with a template dependency and development installer. A portable Windows installer and a local release builder are included. A self-contained template and more host testing remain necessary for broader support.
