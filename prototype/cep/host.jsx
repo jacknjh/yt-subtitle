@@ -385,19 +385,24 @@ var YTSubtitle = (function () {
         if (!match) throw new Error('This graphic has no generated phrase identifier.');
         var prefix = 'Subtitle ' + match[1] + ': ';
         var clips = [];
-        for (var t = 0; t < sequence.videoTracks.numTracks; t++) {
-            var track = sequence.videoTracks[t];
-            for (var i = 0; i < track.clips.numItems; i++) if (track.clips[i].name.indexOf(prefix) === 0) clips.push(track.clips[i]);
+        var tracks = sequence.videoTracks, trackCount = tracks.numTracks;
+        for (var t = 0; t < trackCount; t++) {
+            var trackClips = tracks[t].clips, clipCount = trackClips.numItems;
+            for (var i = 0; i < clipCount; i++) {
+                var clip = trackClips[i];
+                if (clip.name.indexOf(prefix) === 0) clips.push(clip);
+            }
         }
         clips.sort(function (a, b) { return a.start.seconds - b.start.seconds; });
         for (var k = 1; k < clips.length; k++) if (clips[k].start.seconds < clips[k - 1].end.seconds) throw new Error('Phrase graphics overlap. Move or trim duplicated word graphics before updating the phrase.');
         return { prefix: prefix, clips: clips };
     }
 
-    function phraseGraphics(phrase) {
+    function phraseGraphics(phrase, propertySets) {
         var graphics = [], names = ['Anchor X', 'Anchor Y', 'Paragraph Alignment', 'Offset', 'Size', 'Line Spacing'];
         for (var i = 0; i < phrase.clips.length; i++) {
-            var clip = phrase.clips[i], properties = graphicProperties(clip);
+            var clip = phrase.clips[i], properties = propertySets && propertySets[i] || graphicProperties(clip);
+            if (propertySets) propertySets[i] = properties;
             var textParameter = properties.getParamForDisplayName('Text'), text = JSON.parse(textParameter.getValue()), values = {};
             if (typeof text.textEditValue !== 'string' || textParameter.isTimeVarying() || !text.fontEditValue || text.fontEditValue.length !== 1 || !text.fontSizeEditValue || text.fontSizeEditValue.length !== 1 || !text.fontTextRunLength || text.fontTextRunLength.length !== 1) throw new Error('Phrase text must use one static font and size.');
             for (var j = 0; j < names.length; j++) {
@@ -466,8 +471,10 @@ var YTSubtitle = (function () {
                 if (maxPhrase >= 9007199254740991) throw new Error('Phrase identifiers exceed the supported range.');
                 secondPrefix = 'Subtitle ' + (maxPhrase + 1) + ': ';
             }
+            // Reuse native component handles only for this operation; timeline edits must be reread next time.
+            var propertySets = [];
             if (options.edits) {
-                if (JSON.stringify(options.graphics) !== JSON.stringify(phraseGraphics(phrase))) throw new Error('Phrase graphics changed. Read the selected phrase again.');
+                if (JSON.stringify(options.graphics) !== JSON.stringify(phraseGraphics(phrase, propertySets))) throw new Error('Phrase graphics changed. Read the selected phrase again.');
                 if (options.edits.length !== phrase.clips.length) throw new Error('Phrase layout count does not match its timed graphics.');
                 for (var e = 0; e < options.edits.length; e++) {
                     var edit = options.edits[e];
@@ -476,29 +483,30 @@ var YTSubtitle = (function () {
                 }
             }
             for (var i = 0; i < phrase.clips.length; i++) {
-                var text = JSON.parse(graphicProperties(phrase.clips[i]).getParamForDisplayName('Text').getValue());
+                if (!propertySets[i]) propertySets[i] = graphicProperties(phrase.clips[i]);
+                var text = JSON.parse(propertySets[i].getParamForDisplayName('Text').getValue());
                 if (typeof text.textEditValue !== 'string' || !text.fontTextRunLength || text.fontTextRunLength.length !== 1) throw new Error('Unsupported phrase text formatting.');
             }
-            var previous = JSON.parse(graphicProperties(phrase.clips[phrase.clips.length - 1]).getParamForDisplayName('Text').getValue()).textEditValue.split(/\r\n|\r|\n/);
+            var previous = text.textEditValue.split(/\r\n|\r|\n/);
             var breakAt = rows.length === 2 ? rows[0].replace(/^\s+|\s+$/g, '').split(/\s+/).length : previous.length === 2 ? previous[0].replace(/^\s+|\s+$/g, '').split(/\s+/).length : words.length;
             for (var j = 0; j < phrase.clips.length; j++) {
                 var prefixText = words.slice(0, Math.min(j + 1, breakAt)).join(' ');
                 if (j + 1 > breakAt) prefixText += '\r' + words.slice(breakAt, j + 1).join(' ');
                 if (options.edits) {
-                    var layout = options.edits[j].layout, properties = graphicProperties(phrase.clips[j]);
+                    var layout = options.edits[j].layout, properties = propertySets[j];
                     prefixText = options.edits[j].text;
                     setControl(properties, 'Anchor X', layout.anchorX);
                     setControl(properties, 'Anchor Y', layout.anchorY);
                     setControl(properties, 'Paragraph Alignment', layout.paragraph);
                     setControl(properties, 'Offset', layout.offset);
                 }
-                changeText(graphicProperties(phrase.clips[j]).getParamForDisplayName('Text'), prefixText);
+                changeText(propertySets[j].getParamForDisplayName('Text'), prefixText);
                 phrase.clips[j].name = (j < splitAfter ? phrase.prefix : secondPrefix) + prefixText.replace(/\r/g, ' ');
                 updated++;
             }
             var entries = {}, boundaries = splitting ? [0, splitAfter, phrase.clips.length] : [0, phrase.clips.length];
             for (var part = 0; part < boundaries.length - 1; part++) {
-                var graphics = phraseGraphics({ clips: phrase.clips.slice(boundaries[part], boundaries[part + 1]) }), ids = [];
+                var graphics = phraseGraphics({ clips: phrase.clips.slice(boundaries[part], boundaries[part + 1]) }, propertySets.slice(boundaries[part], boundaries[part + 1])), ids = [];
                 for (var n = 0; n < graphics.length; n++) ids.push(graphics[n].id);
                 entries[part === 0 ? phrase.prefix : secondPrefix] = { text: graphics[graphics.length - 1].text, ids: ids, graphics: graphics };
             }

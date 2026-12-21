@@ -268,6 +268,49 @@ test('updates all prefix graphics in the selected phrase without changing timing
   assert.equal(JSON.parse(created[1].controls.Text.getValue()).textEditValue, 'Hi everyone');
 });
 
+test('phrase reads fetch each native track collection and clip only once per scan', () => {
+  const { api, project, created } = host();
+  const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
+  api.insertBatch(run.sequenceId, [0, 1, 2].map(i => ({ text: 'word', phraseIndex: i, startFrame: i * 30, endFrame: (i + 1) * 30 })));
+  project.activeSequence.selection = [created[1]];
+  let collectionReads = 0, countReads = 0, clipReads = 0;
+  const clips = new Proxy(created, { get(target, key) {
+    if (key === 'numItems') countReads++;
+    if (/^\d+$/.test(String(key))) clipReads++;
+    return Reflect.get(target, key);
+  } });
+  Object.defineProperty(project.activeSequence.videoTracks[1], 'clips', { get() { collectionReads++; return clips; } });
+  assert.equal(JSON.parse(api.readPhrase()).ok, true);
+  assert.equal(collectionReads, 1);
+  assert.equal(countReads, 1);
+  assert.equal(clipReads, created.length);
+});
+
+test('phrase updates fetch each native component once and reread it on the next operation', () => {
+  const layout = require('../prototype/cep/layout');
+  const style = require('../prototype/cep/appearance').defaults();
+  const { api, project, created } = host();
+  const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
+  api.insertBatch(run.sequenceId, ['Hello', 'Hello world'].map((text, i) => ({ text, layout: layout.state('Hello world', i + 1, style, value => value.length * 10), phraseIndex: 0, startFrame: i * 30, endFrame: (i + 1) * 30 })));
+  project.activeSequence.selection = [created[0]];
+  const calls = created.map(() => 0);
+  created.forEach((clip, i) => {
+    const getComponent = clip.getMGTComponent;
+    clip.getMGTComponent = () => { calls[i]++; return getComponent(); };
+  });
+  const snapshot = JSON.parse(api.readPhrase());
+  const text = 'Welcome everyone';
+  const edits = layout.edit(text, snapshot.layoutText, snapshot.graphics, true, () => value => value.length * 10);
+  assert.equal(JSON.parse(api.updatePhrase({ ...snapshot, text, edits })).ok, true);
+  assert.deepEqual(calls, [2, 2]);
+  assert.deepEqual(created.map(c => JSON.parse(c.controls.Text.getValue()).textEditValue), ['Welcome', text]);
+  const fresh = JSON.parse(api.readPhrase());
+  assert.deepEqual(calls, [3, 3]);
+  created[1].controls.Offset.isTimeVarying = () => true;
+  assert.equal(JSON.parse(api.updatePhrase({ ...fresh, text, edits })).ok, false);
+  assert.deepEqual(calls, [4, 4]);
+});
+
 test('copies source typography and controls only to selected graphics, preserving their words', () => {
   const { api, project, created } = host();
   const result = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
