@@ -3,10 +3,12 @@ var YTSubtitle = (function () {
         // The first manifest-loaded JSX cannot reliably use $.fileName to locate its dependencies.
         if (typeof JSON === 'undefined') $.evalFile(new File(extensionPath + '/vendor/json2.js'));
         if (typeof SubtitleAppearance === 'undefined' || SubtitleAppearance.defaults().lines === undefined || SubtitleAppearance.defaults().shadow !== undefined) $.evalFile(new File(extensionPath + '/appearance.js'));
-        if (typeof SubtitleLayout === 'undefined' || !SubtitleLayout.split) $.evalFile(new File(extensionPath + '/layout.js'));
+        if (typeof SubtitleLayout === 'undefined' || SubtitleLayout.apiVersion !== 2) $.evalFile(new File(extensionPath + '/layout.js'));
         if (typeof SubtitleIdentity === 'undefined') $.evalFile(new File(extensionPath + '/identity.js'));
-        if (typeof createSubtitleBridge === 'undefined' || createSubtitleBridge.apiVersion !== 2) $.evalFile(new File(extensionPath + '/bridge.jsx'));
-        if (!bridge) bridge = createSubtitleBridge(context);
+        if (!bridge || bridge.apiVersion !== 3) {
+            $.evalFile(new File(extensionPath + '/bridge.jsx'));
+            bridge = createSubtitleBridge(context);
+        }
     }
     var bridge = null;
     function timeAtTicks(ticks) { var value = new Time(); value.ticks = String(ticks); return value; }
@@ -511,11 +513,11 @@ var YTSubtitle = (function () {
                 entries[part === 0 ? phrase.prefix : secondPrefix] = { text: graphics[graphics.length - 1].text, ids: ids, graphics: graphics };
             }
             bridge.writePhraseLayouts(current, entries);
-            return JSON.stringify({ ok: true, note: splitting ? 'Split into two phrases. Timing and individual styles are preserved. Select a graphic and read either phrase to edit it.' : 'Updated ' + updated + ' word graphics. Their timing and individual styles are preserved.' });
+            return JSON.stringify({ ok: true, note: splitting ? 'Split into two phrases. Timing and fonts are preserved. Select a graphic and read either phrase to edit it.' : 'Updated ' + updated + ' word graphics. Their timing and individual styles are preserved.' });
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) + ' Updated ' + updated + ' graphics before stopping.' }); }
     }
 
-    return { apiVersion: 10, initialize: initialize, inspect: inspect, createProof: createProof, getContext: getContext, loadTranscript: loadTranscript, beginGeneration: beginGeneration, insertBatch: insertBatch, captureStyle: captureStyle, applyStyle: applyStyle, setParentFromPlayhead: setParentFromPlayhead, syncSelectedToParent: syncSelectedToParent, readPhrase: readPhrase, updatePhrase: updatePhrase,
+    return { apiVersion: 11, initialize: initialize, inspect: inspect, createProof: createProof, getContext: getContext, loadTranscript: loadTranscript, beginGeneration: beginGeneration, insertBatch: insertBatch, captureStyle: captureStyle, applyStyle: applyStyle, setParentFromPlayhead: setParentFromPlayhead, syncSelectedToParent: syncSelectedToParent, readPhrase: readPhrase, updatePhrase: updatePhrase,
         requestTranscript: function (context) { return bridge.requestTranscript(context); },
         pollTranscript: function (id) { return bridge.pollTranscript(id); },
         readSession: function (context) { return bridge.readSession(context); },

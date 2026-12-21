@@ -76,7 +76,7 @@ Choose **Capitalization → Lowercase sentence starts (English)** to remove sent
 
 Settings and transcript snapshots are remembered per project and sequence. Automatic transcripts refresh before generation; use **Refresh** after corrections. A manual JSON choice stays manual until you refresh from Premiere.
 
-To separate a phrase that runs across two sentences, use **Edit → Read selected phrase**, choose the word under **Split phrase after**, check the two-part preview, then click **Split into two phrases**. Each half gets its own alignment and word reveal, using the existing graphics and their timing. You can also correct the text before splitting. Read either resulting phrase to edit or split it again; finish or discard any paused generation first.
+To separate a phrase that runs across two sentences, use **Edit → Read selected phrase**, choose the word under **Split phrase after**, check the two-part preview, then click **Split into two phrases**. Each half recalculates its layout using the current Style alignment and position, with its own word reveal. Existing graphics, fonts and timing are preserved. You can also correct the text before splitting. Read either resulting phrase to edit or split it again; finish or discard any paused generation first.
 
 **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo panel settings. While typing, fields retain normal text undo. Panel history lasts while the panel is open; timeline operations use Premiere's own undo.
 

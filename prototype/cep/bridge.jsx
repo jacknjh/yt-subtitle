@@ -1,5 +1,6 @@
 function createSubtitleBridge(getContext) {
     var pending = null;
+    var phraseCache = null;
     function read(file) {
         file.encoding = 'UTF-8';
         if (!file.open('r')) throw new Error('Could not read local transcript data.');
@@ -100,22 +101,30 @@ function createSubtitleBridge(getContext) {
     function readPhraseLayouts(context) {
         var file = phraseLayoutFile(context, false);
         if (file.exists) try {
+            var stamp = String(file.modified ? file.modified.getTime() : 0) + ':' + file.length;
+            if (phraseCache && phraseCache.path === file.fsName && phraseCache.stamp === stamp && SubtitleIdentity.same(phraseCache.context, context)) return phraseCache.phrases;
             var saved = read(file);
-            if (saved.schema === 1 && SubtitleIdentity.same(saved.context, context) && saved.phrases && typeof saved.phrases === 'object') return saved.phrases;
+            if (saved.schema === 1 && SubtitleIdentity.same(saved.context, context) && saved.phrases && typeof saved.phrases === 'object') {
+                phraseCache = { path: file.fsName, stamp: stamp, context: context, phrases: saved.phrases };
+                return saved.phrases;
+            }
         } catch (invalidCache) {}
+        phraseCache = null;
         return {};
     }
     function writePhraseLayouts(context, entries) {
-        var file = phraseLayoutFile(context, true), phrases = readPhraseLayouts(context);
+        var file = phraseLayoutFile(context, true), saved = readPhraseLayouts(context), phrases = {};
+        for (var key in saved) if (saved.hasOwnProperty(key)) phrases[key] = saved[key];
         for (var prefix in entries) if (entries.hasOwnProperty(prefix)) {
             var entry = entries[prefix];
             if (!/^Subtitle \d+: $/.test(prefix) || !entry || typeof entry.text !== 'string' || !entry.text.length || entry.text.length > 10000 || !entry.ids || !entry.ids.length) throw new Error('Invalid phrase layout reference.');
-            var versions = Object.prototype.toString.call(phrases[prefix]) === '[object Array]' ? phrases[prefix] : [];
+            var versions = Object.prototype.toString.call(phrases[prefix]) === '[object Array]' ? phrases[prefix].slice(0) : [];
             if (!versions.length || JSON.stringify(versions[versions.length - 1]) !== JSON.stringify(entry)) versions.push(entry);
             phrases[prefix] = versions;
         }
         write(file, { schema: 1, context: context, phrases: phrases });
+        phraseCache = { path: file.fsName, stamp: String(file.modified ? file.modified.getTime() : 0) + ':' + file.length, context: context, phrases: phrases };
     }
-    return { requestTranscript: requestTranscript, pollTranscript: pollTranscript, readSession: readSession, writeSession: writeSession, readPhraseLayouts: readPhraseLayouts, writePhraseLayouts: writePhraseLayouts };
+    return { apiVersion: 3, requestTranscript: requestTranscript, pollTranscript: pollTranscript, readSession: readSession, writeSession: writeSession, readPhraseLayouts: readPhraseLayouts, writePhraseLayouts: writePhraseLayouts };
 }
-createSubtitleBridge.apiVersion = 2;
+createSubtitleBridge.apiVersion = 3;

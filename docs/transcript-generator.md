@@ -140,3 +140,13 @@ Native insertion validates the supplied geometry before creating a clip, and res
 Seven real production-generator cases created four word states each on temporary sequences: Left/Center/Right with Default on, in one/two lines, plus the prior one-line Center behavior. Exported frames confirmed a fixed single-line left edge at x=637 and right edge at x=1283 across all word states, unchanged centered-caption bounds, and first-line bounds stable within one raster pixel after the second line appeared. Final rendered glyph-block centers were within 8 pixels of x=960 at 1920×1080; the difference comes from local-font measurement versus Premiere rendering. All temporary sequences were deleted and the user’s original sequence restored. Live UI checks verified two-line preview planning for 517 timed words and Undo/Redo of line count. User settings were restored; their full output was not regenerated.
 
 An additional two-line Reveal + highlight export verified that the highlighted word moved onto the second line at the correct word state (yellow-pixel bounds on the second row for “this” and “phrase”), while earlier words stayed in the base text color.
+
+## Phrase editing performance and split placement, December 21, 2026
+
+Split now recalculates each half using the current Style alignment and position, retaining the existing fonts, font sizes and clip boundaries. It no longer carries the original phrase's horizontal offset into both halves. The Default toggle controls reserved-block placement, and each half restarts its own word reveal.
+
+Live checks in Premiere 26.2.2 found that parsing a 554 KB phrase-history file consumed about 7.9 seconds of an 8.4-second read. The bridge now retains parsed history while the file path, sequence identity, modification time and size match. Successful writes refresh the cache; failed writes do not add versions to it. Host initialization retains the bridge between calls. Native graphics are still reread and validated for every operation, and the saved history format and Undo references are retained.
+
+On the same two-word phrase, baseline read/update took 8.44/9.79 seconds. Cached read/update took 0.52/0.86 seconds, and a live split through the panel took 2.01 seconds. These are individual measurements, not general performance guarantees. The first read after opening the panel or changing the history file still incurs the initial parse.
+
+The live split placed both “self-awareness,” and “I” independently at Center, X=50%, Y=90%. Program Monitor screenshots confirmed both halves were centered. Clip timing was unchanged. The original phrase grouping, text, layout and playhead were restored, and the native graphics matched the initial snapshot. The project was not saved by these checks.

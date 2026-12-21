@@ -87,3 +87,24 @@ test('splitting restarts word reveal and lays out each half without changing gra
     for (const cut of [0, 5, 1.5, NaN]) assert.throws(() => layout.split('We finished now we start', previous, graphics, centeredReveal, () => width, cut), /split/i);
   }
 });
+
+test('split placement independently aligns both halves to the current Style position', () => {
+  const original = { ...appearance.defaults(), alignment: 'left', centeredReveal: true, x: 30, y: 70 };
+  const previous = 'We finished. Now we start.';
+  for (const alignment of ['left', 'center', 'right']) for (const centeredReveal of [false, true]) for (const lines of [1, 2]) {
+    const placement = { ...appearance.defaults(), alignment, centeredReveal, x: 65, y: 80, lines };
+    const oldText = layout.state(previous, 5, { ...original, lines }, width).text;
+    const graphics = [1, 2, 3, 4, 5].map((count, i) => ({ font: original.font, height: 80 + i, layout: layout.state(oldText, count, { ...original, lines }, width) }));
+    const before = JSON.stringify(graphics);
+    const edits = layout.split(previous, oldText, graphics, centeredReveal, () => width, 2, placement);
+    assert.throws(() => layout.split('missing words', oldText, graphics, centeredReveal, () => width, 2, placement), /timed graphics/);
+    for (let i = 0; i < edits.length; i++) {
+      const half = i < 2 ? 'We finished.' : 'Now we start.';
+      const expected = layout.state(half, i < 2 ? i + 1 : i - 1, { ...placement, size: graphics[i].height }, width);
+      assert.equal(edits[i].text, expected.text);
+      assert.equal(edits[i].layout.anchorX, expected.anchorX);
+      assert.deepEqual(edits[i].layout.offset, expected.offset);
+    }
+    assert.equal(JSON.stringify(graphics), before);
+  }
+});

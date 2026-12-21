@@ -53,18 +53,29 @@
     }
     return edits;
   }
-  function split(text, previous, graphics, centeredReveal, measureFont, after) {
+  function split(text, previous, graphics, centeredReveal, measureFont, after, placement) {
     if (typeof after !== 'number' || !isFinite(after) || after % 1 || after < 1 || after >= graphics.length) throw new Error('Choose a split between two words.');
     var rows = text.replace(/^\s+|\s+$/g, '').split(/\r\n|\r|\n/), words = text.replace(/^\s+|\s+$/g, '').split(/\s+/);
     if (rows.length > 2) throw new Error('A phrase can contain at most two lines.');
+    if (!words[0] || words.length !== graphics.length) throw new Error('This phrase has ' + graphics.length + ' timed graphics. Enter that many words, or duplicate/delete word graphics on the timeline first.');
     var breakAt = rows.length === 2 ? rows[0].replace(/^\s+|\s+$/g, '').split(/\s+/).length : words.length;
     function part(start, end) {
       if (breakAt > start && breakAt < end) return words.slice(start, breakAt).join(' ') + '\r' + words.slice(breakAt, end).join(' ');
       return words.slice(start, end).join(' ');
     }
+    if (placement) {
+      var edits = [], halves = [part(0, after), part(after, words.length)];
+      for (var i = 0; i < graphics.length; i++) {
+        var half = halves[i < after ? 0 : 1], graphic = graphics[i];
+        var style = { alignment: placement.alignment, x: placement.x, y: placement.y, size: graphic.height, centeredReveal: centeredReveal, lines: /[\r\n]/.test(previous) || /[\r\n]/.test(half) ? 2 : 1 };
+        var placed = state(half, i < after ? i + 1 : i - after + 1, style, measureFont(graphic));
+        edits.push({ text: placed.text, layout: validate(placed) });
+      }
+      return edits;
+    }
     return edit(part(0, after), previous, graphics.slice(0, after), centeredReveal, measureFont)
       .concat(edit(part(after, words.length), previous, graphics.slice(after), centeredReveal, measureFont));
   }
-  var api = { state: state, plan: plan, validate: validate, edit: edit, split: split };
+  var api = { apiVersion: 2, state: state, plan: plan, validate: validate, edit: edit, split: split };
   if (typeof module !== 'undefined') module.exports = api; else root.SubtitleLayout = api;
 }(typeof $ !== 'undefined' && $.global ? $.global : this));

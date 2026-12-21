@@ -5,15 +5,21 @@ const identity = require('../prototype/identity'), appearance = require('../prot
 const a = { projectId: 'project-a', sequenceId: 'sequence-a', projectPath: 'D:/edit.prproj' };
 function fixture() {
   const files = new Map(), folders = new Set(), norm = value => String(value).replace(/\\/g, '/');
+  let reads = 0, failWrite = false, modifiedAt = 1000;
   function Folder(value) { this.fsName = norm(value); this.name = this.fsName.split('/').pop(); Object.defineProperty(this, 'exists', { get: () => folders.has(this.fsName) }); }
   Folder.userData = { fsName: 'C:/UserData' };
   Folder.prototype.create = function() { folders.add(this.fsName); return true; };
   Folder.prototype.getFiles = function() { return [...folders].filter(path => path.startsWith(this.fsName + '/') && !path.slice(this.fsName.length + 1).includes('/')).map(path => new Folder(path)); };
-  function File(value) { this.fsName = norm(value); Object.defineProperty(this, 'exists', { get: () => files.has(this.fsName) }); }
+  function File(value) {
+    this.fsName = norm(value);
+    Object.defineProperty(this, 'exists', { get: () => files.has(this.fsName) });
+    Object.defineProperty(this, 'length', { get: () => (files.get(this.fsName) || '').length });
+    Object.defineProperty(this, 'modified', { get: () => new Date(modifiedAt) });
+  }
   File.prototype.open = function(mode) { return mode !== 'r' || this.exists; };
   File.prototype.close = function() {};
-  File.prototype.read = function() { return files.get(this.fsName); };
-  File.prototype.write = function(value) { files.set(this.fsName, value); return true; };
+  File.prototype.read = function() { reads++; return files.get(this.fsName); };
+  File.prototype.write = function(value) { if (failWrite) return false; files.set(this.fsName, value); return true; };
   const context = vm.createContext({ File, Folder, JSON, SubtitleIdentity: identity, SubtitleAppearance: appearance, app: { version: '26.2.2' } });
   vm.runInContext(fs.readFileSync(require.resolve('../prototype/cep/bridge.jsx'), 'utf8'), context);
   let current = a;
@@ -22,7 +28,7 @@ function fixture() {
   const reader = root + '/local.ytsubtitle.reader/PluginData';
   folders.add(root); folders.add(root + '/local.ytsubtitle.reader'); folders.add(reader);
   files.set(reader + '/reader.json', JSON.stringify({ protocol: 1, readerSession: 'reader-1', updatedAt: Date.now() }));
-  return { bridge, files, reader, switch: value => { current = value; } };
+  return { bridge, files, reader, reads: () => reads, touch: () => { modifiedAt++; }, failWrite: value => { failWrite = value; }, switch: value => { current = value; } };
 }
 test('mailbox accepts only the matching request, reader session and active sequence', () => {
   const f = fixture(); const ticket = JSON.parse(f.bridge.requestTranscript(a)); assert.equal(ticket.ok, true);
@@ -60,4 +66,34 @@ test('phrase layout references persist independently of settings and stay scoped
   f.bridge.writePhraseLayouts(a, { 'Subtitle 2: ': { text: 'another phrase', ids: ['clip-3'] } });
   assert.equal(f.bridge.readPhraseLayouts(a)['Subtitle 1: '][0].text, entry.text);
   assert.throws(() => f.bridge.writePhraseLayouts({ ...a, sequenceId: '../outside' }, {}), /identity/i);
+});
+
+test('phrase history reuses parsed data and reloads externally changed or removed files', () => {
+  const f = fixture(), entry = { text: 'one two', ids: ['clip-1', 'clip-2'] };
+  f.bridge.writePhraseLayouts(a, { 'Subtitle 1: ': entry });
+  const before = f.reads();
+  f.bridge.readPhraseLayouts(a); f.bridge.readPhraseLayouts(a);
+  assert.equal(f.reads(), before);
+  const path = [...f.files.keys()].find(path => path.endsWith('.phrases.json'));
+  const saved = JSON.parse(f.files.get(path));
+  saved.phrases['Subtitle 1: '][0].text = 'longer replacement';
+  f.files.set(path, JSON.stringify(saved));
+  assert.equal(f.bridge.readPhraseLayouts(a)['Subtitle 1: '][0].text, 'longer replacement');
+  assert.equal(f.reads(), before + 1);
+  saved.phrases['Subtitle 1: '][0].text = 'same-size replaced';
+  f.files.set(path, JSON.stringify(saved)); f.touch();
+  assert.equal(f.bridge.readPhraseLayouts(a)['Subtitle 1: '][0].text, 'same-size replaced');
+  assert.equal(f.reads(), before + 2);
+  f.files.delete(path);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.bridge.readPhraseLayouts(a))), {});
+});
+
+test('failed phrase history writes leave the cached versions unchanged', () => {
+  const f = fixture(), entry = { text: 'one two', ids: ['clip-1', 'clip-2'] };
+  f.bridge.writePhraseLayouts(a, { 'Subtitle 1: ': entry });
+  f.failWrite(true);
+  assert.throws(() => f.bridge.writePhraseLayouts(a, { 'Subtitle 1: ': { ...entry, text: 'new words' } }), /write failed/i);
+  const versions = f.bridge.readPhraseLayouts(a)['Subtitle 1: '];
+  assert.equal(versions.length, 1);
+  assert.equal(versions[0].text, entry.text);
 });

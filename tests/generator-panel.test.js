@@ -468,9 +468,16 @@ test('Edit previews a word-boundary split and sends measured halves without addi
     const update = JSON.parse(expression.match(/YTSubtitle.updatePhrase\((.*)\)$/)[1]);
     assert.equal(update.splitAfter, 2);
     assert.deepEqual(update.edits.map(edit => edit.text), ['We', 'We finished.', 'Now', 'Now we', 'Now we begin.']);
+    for (const edit of update.edits) {
+      assert.equal(edit.layout.anchorX, 50);
+      assert(Math.abs(edit.layout.offset[0] - .15) < 1e-9);
+      assert(Math.abs(edit.layout.offset[1] - .3) < 1e-9);
+    }
     return { ok: true, note: 'Split into two phrases.' };
   });
   snapshot = { ok: true, context: { ...p.source, projectId: 'project' }, prefix: 'Subtitle 1: ', text, layoutText: text, wordCount: 5, graphics: [1,2,3,4,5].map(count => ({ font: style.font, size: 85, height: 85, layout: layout.state(text, count, style, value => value.length * 10) })) };
+  p.elements.alignment.value = 'center';
+  p.elements['position-x'].value = '65'; p.elements['position-y'].value = '80';
   assert.equal(p.elements['split-phrase'].disabled, true);
   p.elements['default-layout'].checked = true;
   await p.elements['read-phrase'].events.click();

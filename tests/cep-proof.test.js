@@ -7,6 +7,7 @@ function host({ unsupportedText = false, failInsertAt = -1, templateExists = tru
   const original = { name: 'Original edit', sequenceID: 'original', importMGT() { assert.fail('must not insert into the original sequence'); } };
   const created = [];
   const imported = [];
+  const evaluated = [];
   const project = { documentID: 'project-a', rootItem: {}, activeSequence: original,
     createNewSequence() { assert.fail('interactive sequence creation must not be used'); },
     openSequence() { return true; },
@@ -57,6 +58,7 @@ function host({ unsupportedText = false, failInsertAt = -1, templateExists = tru
   };
   context.$ = { fileName: '', evalFile(file) {
     let name = file.fullName || file;
+    evaluated.push(require('node:path').basename(name));
     if (require('node:path').basename(name) === 'identity.js') name = require.resolve('../prototype/identity.js');
     vm.runInContext(fs.readFileSync(name, 'utf8'), context);
   } };
@@ -77,10 +79,17 @@ function host({ unsupportedText = false, failInsertAt = -1, templateExists = tru
     project.sequences[project.sequences.numSequences++] = copy;
     return true;
   };
-  return { api: context.YTSubtitle, project, created, imported, original };
+  return { api: context.YTSubtitle, project, created, imported, original, evaluated };
 }
 
 const options = { templatePath: 'test.mogrt', presetPath: 'test.sqpreset' };
+
+test('repeated host initialization keeps the bridge and its parsed phrase history alive', () => {
+  const { api, evaluated } = host();
+  api.initialize(require('node:path').resolve(__dirname, '../prototype/cep'));
+  api.initialize(require('node:path').resolve(__dirname, '../prototype/cep'));
+  assert.equal(evaluated.filter(name => name === 'bridge.jsx').length, 1);
+});
 
 test('creates three adjacent editable word states while preserving template typography', () => {
   const { api, project, created, original } = host();
