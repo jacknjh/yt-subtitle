@@ -136,14 +136,24 @@ test('discard forgets the pending run without deleting completed timeline graphi
   assert.equal(p.elements.generate.disabled, false);
 });
 
+test('sync measures the widest row with the parent font and passes a separate width difference per graphic', async () => {
+  const p = panel(expression => expression.endsWith('YTSubtitle.beginParentSync(true)')
+    ? { ok: true, runId: 3, total: 2, measurement: { font: 'ArialMT', size: 42, source: 'abcd\rab', texts: ['abcdef', 'x\ryz'] } }
+    : { ok: true, completed: expression.endsWith('(3,0,20)') ? 1 : 2, total: 2 });
+  p.elements['default-layout'].checked = true;
+  await p.elements['apply-style'].events.click();
+  assert(p.calls[1].endsWith('YTSubtitle.applyParentSyncBatch(3,0,20)'));
+  assert(p.calls[2].endsWith('YTSubtitle.applyParentSyncBatch(3,1,-20)'));
+});
+
 test('parent buttons call the playhead and latest-style APIs and enable sync only after success', async () => {
-  const p = panel(expression => expression.endsWith('YTSubtitle.beginParentSync()') ? { ok: true, runId: 1, total: 1, completed: 0 } : { ok: true, parentName: 'Subtitle 2: Hello', completed: 1, total: 1, note: expression });
+  const p = panel(expression => expression.endsWith('YTSubtitle.beginParentSync(false)') ? { ok: true, runId: 1, total: 1, completed: 0 } : { ok: true, parentName: 'Subtitle 2: Hello', completed: 1, total: 1, note: expression });
   assert.equal(p.elements['apply-style'].disabled, true);
   await p.elements['capture-style'].events.click();
   assert(p.calls[0].endsWith('YTSubtitle.setParentFromPlayhead()'));
   assert.equal(p.elements['apply-style'].disabled, false);
   await p.elements['apply-style'].events.click();
-  assert(p.calls[1].endsWith('YTSubtitle.beginParentSync()'));
+  assert(p.calls[1].endsWith('YTSubtitle.beginParentSync(false)'));
   assert(p.calls[2].endsWith('YTSubtitle.applyParentSyncBatch(1,0)'));
 });
 
@@ -202,7 +212,7 @@ test('sync rejects preflight failures and unexpected progress without showing fa
   for (const preflightFailure of [false, true]) {
     const p = panel(expression => {
       if (expression.endsWith('YTSubtitle.setParentFromPlayhead()')) return { ok: true, parentName: 'Parent' };
-      if (expression.endsWith('YTSubtitle.beginParentSync()')) return preflightFailure ? { ok: false, error: 'Select graphics first.' } : { ok: true, runId: 9, completed: 0, total: 2 };
+      if (expression.endsWith('YTSubtitle.beginParentSync(false)')) return preflightFailure ? { ok: false, error: 'Select graphics first.' } : { ok: true, runId: 9, completed: 0, total: 2 };
       return { ok: true, completed: 2, total: 2 };
     });
     await p.elements['capture-style'].events.click();

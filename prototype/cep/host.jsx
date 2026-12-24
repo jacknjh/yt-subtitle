@@ -178,6 +178,7 @@ var YTSubtitle = (function () {
                 var prefix = 'Subtitle ' + (state.phraseIndex + 1) + ': ';
                 clip.name = prefix + state.text.replace(/\r\n|\r|\n/g, ' ');
                 var reference = generation.phraseLayouts[prefix] || { text: '', ids: [], graphics: [] };
+                reference.centeredReveal = !!(generation.appearance && generation.appearance.centeredReveal);
                 reference.text = state.phraseText || state.text;
                 if (state.text.split(/\s+/).length === reference.text.split(/\s+/).length) reference.text = state.text;
                 reference.ids.push(clip.nodeId); reference.graphics.push(phraseGraphics({ clips: [clip] })[0]); generation.phraseLayouts[prefix] = reference;
@@ -324,10 +325,10 @@ var YTSubtitle = (function () {
         return targets;
     }
 
-    function writeStyleTarget(target, style) {
+    function writeStyleTarget(target, style, offset) {
         for (var key in style.text) if (style.text.hasOwnProperty(key) && /^font/.test(key) && key !== 'fontTextRunLength') target.text[key] = style.text[key];
         target.parameter.setValue(JSON.stringify(target.text), true);
-        for (var j = 0; j < styleControls.length; j++) setControl(target.properties, styleControls[j], style.values[styleControls[j]]);
+        for (var j = 0; j < styleControls.length; j++) setControl(target.properties, styleControls[j], offset && styleControls[j] === 'Offset' ? offset : style.values[styleControls[j]]);
         for (j = 0; j < styleColors.length; j++) {
             var rgba = style.colors[styleColors[j]];
             target.properties.getParamForDisplayName(styleColors[j]).setColorValue(rgba[0], rgba[1], rgba[2], rgba[3], true);
@@ -370,30 +371,69 @@ var YTSubtitle = (function () {
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) }); }
     }
 
-    function syncSelectedToParent(prepareOnly) {
+    function syncPhrase(history, clip, fallbackText, offset, longest) {
+        var match = /^Subtitle \d+: /.exec(clip.name), prefix = match && match[0];
+        var versions = history[prefix] || [], latest = null, full = null;
+        // Prefer the matching placement after Undo, then the latest setting for a manually moved clip.
+        for (var v = versions.length - 1; v >= 0; v--) {
+            var entry = versions[v], graphics = entry.graphics || [];
+            for (var i = 0; i < graphics.length; i++) {
+                var graphic = graphics[i];
+                if (graphic.id !== clip.nodeId || graphic.text !== fallbackText) continue;
+                if (!full) full = entry.text;
+                if (typeof entry.centeredReveal !== 'boolean') continue;
+                if (!latest) latest = entry;
+                if (graphic.layout && JSON.stringify(graphic.layout.offset) === JSON.stringify(offset)) {
+                    return { prefix: prefix, text: entry.text, centeredReveal: entry.centeredReveal };
+                }
+            }
+        }
+        if (!full && longest[prefix]) {
+            var finalText = graphicProperties(longest[prefix]).getParamForDisplayName('Text');
+            full = JSON.parse(finalText.getValue()).textEditValue;
+        }
+        return { prefix: prefix, text: full || fallbackText, centeredReveal: latest && latest.centeredReveal };
+    }
+
+    function syncSelectedToParent(prepareOnly, fallbackDefault) {
         if (prepareOnly) parentSync = null;
         try {
             var current = context();
             if (!parent || current.sequenceId !== parent.context.sequenceId || current.projectPath !== parent.context.projectPath) throw new Error('Set a parent in this sequence first.');
-            var source = null, sequence = app.project.activeSequence;
+            var source = null, sequence = app.project.activeSequence, longest = {};
             for (var t = 0; t < sequence.videoTracks.numTracks; t++) {
                 var clips = sequence.videoTracks[t].clips;
-                for (var i = 0; i < clips.numItems; i++) if (clips[i].nodeId === parent.nodeId) source = clips[i];
+                for (var i = 0; i < clips.numItems; i++) {
+                    var item = clips[i], match = /^Subtitle \d+: /.exec(item.name);
+                    if (item.nodeId === parent.nodeId) source = item;
+                    if (match && (!longest[match[0]] || item.name.length > longest[match[0]].name.length)) longest[match[0]] = item;
+                }
             }
             if (!source) throw new Error('The parent graphic was removed. Set another parent.');
             var captured = JSON.parse(captureStyle(source));
             if (!captured.ok) throw new Error(captured.error);
             if (prepareOnly) {
                 var selection = sequence.getSelection(), targets = styleTargets(selection), snapshots = [];
-                for (var s = 0; s < selection.length; s++) snapshots.push({ id: selection[s].nodeId, start: selection[s].start.seconds, end: selection[s].end.seconds, text: JSON.stringify(targets[s].text) });
-                parentSync = { id: ++parentSyncId, context: current, style: savedStyle, snapshots: snapshots, completed: 0 };
-                return JSON.stringify({ ok: true, runId: parentSync.id, completed: 0, total: snapshots.length });
+                var history = bridge.readPhraseLayouts(current), values = savedStyle.values;
+                var ref = syncPhrase(history, source, savedStyle.text.textEditValue, values.Offset, longest);
+                var centered = typeof ref.centeredReveal === 'boolean' ? ref.centeredReveal : !!fallbackDefault;
+                var measure = centered && values['Anchor X'] !== 50;
+                var graphic = measure && phraseGraphics({ clips: [source] })[0], texts = [];
+                for (var s = 0; s < selection.length; s++) {
+                    var clip = selection[s], target = targets[s];
+                    var dest = syncPhrase(history, clip, target.text.textEditValue, target.properties.getParamForDisplayName('Offset').getValue(), longest);
+                    snapshots.push({ id: clip.nodeId, phrase: dest, start: clip.start.seconds, end: clip.end.seconds, text: JSON.stringify(target.text) });
+                    if (measure) texts.push(dest.text);
+                }
+                parentSync = { id: ++parentSyncId, context: current, style: savedStyle, snapshots: snapshots, completed: 0, centered: centered, measure: measure, entries: {} };
+                return JSON.stringify({ ok: true, runId: parentSync.id, completed: 0, total: snapshots.length, centeredReveal: centered,
+                    measurement: measure ? { font: graphic.font, size: graphic.size, source: ref.text, texts: texts } : null });
             }
             return applyStyle();
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) }); }
     }
 
-    function applyParentSyncBatch(runId, completed) {
+    function applyParentSyncBatch(runId, completed, widthDelta) {
         var run = parentSync, writing = false;
         try {
             if (!run || run.id !== runId || completed !== run.completed) throw new Error('Sync progress changed. Start Sync again.');
@@ -410,10 +450,26 @@ var YTSubtitle = (function () {
             if (clip.start.seconds !== expected.start || clip.end.seconds !== expected.end) throw new Error('A queued graphic was moved or trimmed. Start Sync again.');
             var target = styleTargets([clip])[0];
             if (JSON.stringify(target.text) !== expected.text) throw new Error('Graphic text changed. Start Sync again.');
+            var values = run.style.values, offset = values.Offset;
+            if (run.measure) {
+                if (typeof widthDelta !== 'number' || !isFinite(widthDelta)) throw new Error('Missing phrase width. Start Sync again.');
+                offset = [offset[0] + (values['Anchor X'] / 100 - 0.5) * widthDelta / 1920, offset[1]];
+                SubtitleLayout.validate({ anchorX: values['Anchor X'], anchorY: values['Anchor Y'], paragraph: values['Paragraph Alignment'], offset: offset });
+            }
             writing = true;
-            writeStyleTarget(target, run.style);
+            writeStyleTarget(target, run.style, offset);
+            var phrase = expected.phrase;
+            if (phrase.prefix && phrase.text) {
+                var entry = run.entries[phrase.prefix] || { text: phrase.text, ids: [], graphics: [], centeredReveal: run.centered };
+                entry.ids.push(clip.nodeId);
+                entry.graphics.push(phraseGraphics({ clips: [clip] }, [target.properties])[0]);
+                run.entries[phrase.prefix] = entry;
+            }
             writing = false; run.completed++;
-            if (run.completed === run.snapshots.length) parentSync = null;
+            if (run.completed === run.snapshots.length) {
+                parentSync = null;
+                bridge.writePhraseLayouts(run.context, run.entries);
+            }
             return JSON.stringify({ ok: true, completed: run.completed, total: run.snapshots.length });
         } catch (error) {
             parentSync = null;
@@ -614,14 +670,14 @@ var YTSubtitle = (function () {
             for (var part = 0; part < boundaries.length - 1; part++) {
                 var graphics = phraseGraphics({ clips: phrase.clips.slice(boundaries[part], boundaries[part + 1]) }, propertySets.slice(boundaries[part], boundaries[part + 1])), ids = [];
                 for (var n = 0; n < graphics.length; n++) ids.push(graphics[n].id);
-                entries[part === 0 ? phrase.prefix : secondPrefix] = { text: graphics[graphics.length - 1].text, ids: ids, graphics: graphics };
+                entries[part === 0 ? phrase.prefix : secondPrefix] = { text: graphics[graphics.length - 1].text, ids: ids, graphics: graphics, centeredReveal: !!options.centeredReveal };
             }
             bridge.writePhraseLayouts(current, entries);
             return JSON.stringify({ ok: true, note: joining ? (splitting ? 'Phrase boundary updated.' : 'Joined into one phrase.') + ' Timing and individual styles are preserved. Read the phrase again to continue editing.' : splitting ? 'Split into two phrases. Timing and fonts are preserved. Select a graphic and read either phrase to edit it.' : 'Updated ' + updated + ' word graphics. Their timing and individual styles are preserved.' });
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) + ' Updated ' + updated + ' graphics before stopping.' }); }
     }
 
-    return { apiVersion: 14, initialize: initialize, inspect: inspect, createProof: createProof, getContext: getContext, loadTranscript: loadTranscript, beginGeneration: beginGeneration, insertBatch: insertBatch, captureStyle: captureStyle, applyStyle: applyStyle, setParentFromPlayhead: setParentFromPlayhead, syncSelectedToParent: syncSelectedToParent, beginParentSync: function () { return syncSelectedToParent(true); }, applyParentSyncBatch: applyParentSyncBatch, readPhrase: readPhrase, readPhraseNeighbors: readPhraseNeighbors, updatePhrase: updatePhrase,
+    return { apiVersion: 15, initialize: initialize, inspect: inspect, createProof: createProof, getContext: getContext, loadTranscript: loadTranscript, beginGeneration: beginGeneration, insertBatch: insertBatch, captureStyle: captureStyle, applyStyle: applyStyle, setParentFromPlayhead: setParentFromPlayhead, syncSelectedToParent: syncSelectedToParent, beginParentSync: function (fallbackDefault) { return syncSelectedToParent(true, fallbackDefault); }, applyParentSyncBatch: applyParentSyncBatch, readPhrase: readPhrase, readPhraseNeighbors: readPhraseNeighbors, updatePhrase: updatePhrase,
         requestTranscript: function (context) { return bridge.requestTranscript(context); },
         pollTranscript: function (id) { return bridge.pollTranscript(id); },
         readSession: function (context) { return bridge.readSession(context); },

@@ -64,10 +64,7 @@ label, .field-title { display: block; margin: 0 0 5px; }
 .section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 8px; }
 .section-heading h2 { margin: 0; }
 .compact { padding: 4px 10px; font-size: .75rem; }
-.timeline-details { margin: 0; }
-.timeline-details summary { color: var(--text); }
-.timeline-name { vertical-align: top; display: inline-block; max-width: calc(100% - 20px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.timeline-details[open] .timeline-name { white-space: normal; overflow-wrap: anywhere; }
+#sequence-label { margin: 0; }
 #transcript-source { margin: 4px 0; } #summary { margin: 8px 0; font-weight: 600; }
 .grouping-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px 16px; }
 .grouping-row .field, .grouping-row .check { flex: 1 1 8rem; margin: 0; }
@@ -129,7 +126,7 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 <section id="panel-generate" role="tabpanel" aria-labelledby="tab-generate" tabindex="0">
 <div class="control-section">
 <div class="section-heading"><h2>Transcript</h2><button id="refresh-transcript" class="compact" title="Refresh from Premiere" aria-label="Refresh from Premiere">Refresh</button></div>
-<details class="timeline-details"><summary><span id="sequence-label" class="timeline-name">Detecting the active timeline…</span></summary></details>
+<p id="sequence-label">Detecting the active timeline…</p>
 <p id="transcript-source" class="muted" role="status"></p>
 <p id="summary">Connecting to Premiere’s transcript reader…</p>
 <details><summary>Use a JSON file instead</summary><p class="hint">Manual override until you refresh from Premiere.</p><button id="load" class="compact">Choose transcript JSON file</button></details>
@@ -219,7 +216,7 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 <p class="hint">Split and join keep word timing and individual styles. Placement uses the current Style settings. Finish or discard paused generation first.</p>
 </div>
 <div class="control-section"><h2>Match a parent graphic</h2>
-<p class="muted">Set the graphic under the playhead as parent, then select the graphics to sync.</p>
+<p class="muted">Set the graphic under the playhead as parent, then select the graphics to sync. Older parents without a saved Default setting use Style's Default checkbox.</p>
 <div class="button-row"><button id="capture-style">Set parent from playhead</button><button id="apply-style">Sync selected to parent</button></div>
 <progress id="style-sync-progress" max="1" value="0" hidden aria-label="Selected graphics synced to parent" aria-describedby="style-sync-status"></progress>
 <p id="style-sync-status" class="hint" role="status" aria-live="polite"></p>

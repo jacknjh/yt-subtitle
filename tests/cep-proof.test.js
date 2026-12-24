@@ -442,6 +442,42 @@ test('parent follows playhead and sync rereads the latest style without changing
   assert.equal(JSON.parse(api.syncSelectedToParent()).ok, false);
 });
 
+test('sync uses the saved parent Default and the full destination phrase even for a single reveal', () => {
+  const layout = require('../prototype/cep/layout');
+  for (const alignment of ['left', 'right']) for (const centeredReveal of [true, false]) {
+    const { api, project, created } = host();
+    const style = { ...require('../prototype/cep/appearance').defaults(), alignment, centeredReveal, x: 60 };
+    const run = JSON.parse(api.beginGeneration({ ...options, appearance: style, sequenceId: 'original', projectPath: 'test.prproj' }));
+    const measure = text => text.length * 10;
+    const states = ['a b', 'a b', 'longer words', 'longer words'].map((phraseText, i) => {
+      const placed = layout.state(phraseText, i % 2 + 1, style, measure);
+      return { phraseText, text: placed.text, layout: placed, phraseIndex: Math.floor(i / 2), startFrame: i * 30, endFrame: (i + 1) * 30 };
+    });
+    assert.equal(JSON.parse(api.insertBatch(run.sequenceId, states)).total, 4);
+    project.activeSequence.playhead = .5;
+    assert.equal(JSON.parse(api.setParentFromPlayhead()).ok, true);
+    project.activeSequence.selection = [created[2]];
+    const prepared = JSON.parse(api.beginParentSync(!centeredReveal));
+    assert.equal(prepared.centeredReveal, centeredReveal);
+    if (centeredReveal) {
+      assert.equal(prepared.measurement.source, 'a b');
+      assert.deepEqual(prepared.measurement.texts, ['longer words']);
+      assert.equal(JSON.parse(api.applyParentSyncBatch(prepared.runId, 0, null)).ok, false);
+    }
+    const retry = JSON.parse(api.beginParentSync(!centeredReveal));
+    const batch = JSON.parse(api.applyParentSyncBatch(retry.runId, 0, measure('longer words') - measure('a b')));
+    assert.equal(batch.ok, true, batch.error);
+    assert(Math.abs(created[2].controls.Offset.value[0] - states[2].layout.offset[0]) < 1e-9);
+    assert.equal(JSON.parse(created[2].controls.Text.getValue()).textEditValue, 'longer');
+    project.activeSequence.playhead = 2.5;
+    assert.equal(JSON.parse(api.setParentFromPlayhead()).ok, true);
+    project.activeSequence.selection = [created[0]];
+    const chained = JSON.parse(api.beginParentSync(!centeredReveal));
+    assert.equal(chained.centeredReveal, centeredReveal);
+    if (centeredReveal) assert.equal(chained.measurement.source, 'longer words');
+  }
+});
+
 test('parent sync reports completed graphics and freezes the parent style for the run', () => {
   const { api, project, created } = host();
   const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));

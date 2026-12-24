@@ -91,7 +91,7 @@ function appearance() {
 
 function host(expression) {
   const root = window.__adobe_cep__.getSystemPath('extension');
-  const bootstrap = 'if(typeof YTSubtitle==="undefined"||YTSubtitle.apiVersion!==14){$.evalFile(new File(' + argument(root + '/host.jsx') + '));}YTSubtitle.initialize(' + argument(root) + ');';
+  const bootstrap = 'if(typeof YTSubtitle==="undefined"||YTSubtitle.apiVersion!==15){$.evalFile(new File(' + argument(root + '/host.jsx') + '));}YTSubtitle.initialize(' + argument(root) + ');';
   return new Promise((resolve, reject) => window.__adobe_cep__.evalScript(bootstrap + expression, raw => {
     try {
       if (raw === 'EvalScript error.') throw new Error('Subtitle Generator could not connect to Premiere. Close and reopen this panel, then try again.');
@@ -332,14 +332,22 @@ element('apply-style').addEventListener('click', async () => {
   progress.hidden = false;
   element('style-sync-status').textContent = 'Syncing: checking selected graphics…';
   try {
-    const run = await host('YTSubtitle.beginParentSync()');
+    const run = await host('YTSubtitle.beginParentSync(' + element('default-layout').checked + ')');
     if (!Number.isInteger(run.total) || run.total < 1 || !Number.isInteger(run.runId)) throw new Error('Premiere returned invalid sync progress.');
+    let deltas;
+    if (run.measurement) {
+      const measure = measureCaption(run.measurement);
+      const width = text => Math.max(...text.split(/\r\n|\r|\n/).map(measure));
+      const sourceWidth = width(run.measurement.source);
+      deltas = run.measurement.texts.map(text => width(text) - sourceWidth);
+      if (deltas.length !== run.total || !deltas.every(Number.isFinite)) throw new Error('Could not measure sync phrases.');
+    }
     total = run.total; progress.max = total;
     while (completed < total) {
       element('style-sync-status').textContent = 'Synced ' + completed + ' / ' + total + ' graphics (' + Math.floor(completed / total * 100) + '%).';
       // One graphic per call lets the panel paint confirmed progress between native writes.
       await new Promise(resolve => setTimeout(resolve, 0));
-      const batch = await host('YTSubtitle.applyParentSyncBatch(' + argument(run.runId) + ',' + completed + ')');
+      const batch = await host('YTSubtitle.applyParentSyncBatch(' + argument(run.runId) + ',' + completed + (deltas ? ',' + deltas[completed] : '') + ')');
       if (batch.total !== total || batch.completed !== completed + 1) throw new Error('Premiere returned unexpected sync progress.');
       completed = batch.completed; progress.value = completed;
     }
@@ -388,9 +396,10 @@ function savePhrase(split = false) {
     const current = await host('YTSubtitle.readPhrase()');
     if (!SubtitleIdentity.same(current.context, phraseSnapshot.context) || current.prefix !== phraseSnapshot.prefix) throw new Error('Selection changed. Read the selected phrase again.');
     const text = element('phrase-text').value, splitAfter = Number(element('split-after').value);
-    const args = [text, current.layoutText || current.text, current.graphics, element('default-layout').checked, measureCaption];
+    const centeredReveal = element('default-layout').checked;
+    const args = [text, current.layoutText || current.text, current.graphics, centeredReveal, measureCaption];
     const edits = split ? SubtitleLayout.split(...args, splitAfter, appearance()) : SubtitleLayout.edit(...args);
-    const change = { ...current, text, edits };
+    const change = { ...current, text, edits, centeredReveal };
     if (split) change.splitAfter = splitAfter;
     return 'YTSubtitle.updatePhrase(' + argument(change) + ')';
   }, split ? () => { phraseSnapshot = null; element('phrase-text').value = ''; renderSplitOptions(); } : null);
@@ -468,7 +477,7 @@ element('apply-join').addEventListener('click', () => {
       const placed = SubtitleLayout.state(words.slice(start, end).join(' '), i - start + 1, { ...placement, size: graphic.height, lines }, measureCaption(graphic));
       return { text: placed.text, layout: placed };
     });
-    return 'YTSubtitle.updatePhrase(' + argument({ context: joinSnapshot.context, prefix: phraseSnapshot.prefix, text: words.join(' '), graphics, edits, splitAfter: boundary, joinPair: joinSnapshot }) + ')';
+    return 'YTSubtitle.updatePhrase(' + argument({ context: joinSnapshot.context, prefix: phraseSnapshot.prefix, text: words.join(' '), graphics, edits, centeredReveal: placement.centeredReveal, splitAfter: boundary, joinPair: joinSnapshot }) + ')';
   }, () => { phraseSnapshot = null; resetJoin(); element('phrase-text').value = ''; renderSplitOptions(); });
 });
 
