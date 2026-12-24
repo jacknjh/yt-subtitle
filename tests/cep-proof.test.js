@@ -364,23 +364,24 @@ test('phrase reads fetch each native track collection and clip only once per sca
   assert.equal(clipReads, created.length);
 });
 
-test('neighbor loading and joining each scan the timeline once', () => {
-  const { api, project, created } = host();
+test('regroup rechecks native controls after neighbor discovery before writing either phrase', () => {
+  const { api, project, created } = host({ withoutJson: true });
   const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
-  api.insertBatch(run.sequenceId, [0,1,2].map(i => ({ text: 'word', phraseIndex: i, startFrame: i * 30, endFrame: (i + 1) * 30 })));
+  api.insertBatch(run.sequenceId, ['one', 'two'].map((text, i) => ({ text, phraseIndex: i, startFrame: i * 30, endFrame: (i + 1) * 30 })));
   project.activeSequence.selection = [created[0]];
-  let reads = 0;
-  project.activeSequence.videoTracks[1].clips = new Proxy(created, { get(target, key) {
-    if (/^\d+$/.test(String(key))) reads++;
-    return Reflect.get(target, key);
-  } });
   const pair = JSON.parse(api.readPhraseNeighbors('next')), neighbor = pair.candidates[0];
-  const discovery = reads;
   const graphics = pair.selected.graphics.concat(neighbor.graphics);
-  const edits = graphics.map((g, i) => ({ text: i ? 'word word' : 'word', layout: { ...g.layout, anchorY: 50 } }));
-  const result = JSON.parse(api.updatePhrase({ context: pair.context, prefix: pair.selected.prefix, text: 'word word', graphics, edits, splitAfter: 2, joinPair: { ...pair, neighbor } }));
-  assert.equal(result.ok, true, result.error);
-  assert.deepEqual([discovery, reads - discovery], [created.length, created.length]);
+  const edits = graphics.map((g, i) => ({ text: i ? 'one two' : 'one', layout: { ...g.layout, anchorY: 50 } }));
+  const original = created.map(c => c.name);
+  const getComponent = created[1].getMGTComponent;
+  created[1].getMGTComponent = () => {
+    created[0].controls.Offset.isTimeVarying = () => true;
+    return getComponent();
+  };
+  const result = JSON.parse(api.updatePhrase({ context: pair.context, prefix: pair.selected.prefix, text: 'one two', graphics, edits, splitAfter: 2, joinPair: { ...pair, neighbor } }));
+  assert.equal(result.ok, false);
+  assert.match(result.error, /animated controls.*Updated 0 graphics/);
+  assert.deepEqual(created.map(c => c.name), original);
 });
 
 test('sync resolves queued graphics directly and falls back after a timeline reorder', () => {
