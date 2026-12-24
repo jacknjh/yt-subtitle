@@ -3,6 +3,75 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
+test('neighbor regroup joins and moves boundaries while preserving native timing and styles', () => {
+  for (const boundary of [1, 3, 4]) for (const direction of ['previous', 'next']) {
+    const { api, project, created } = host();
+    const layout = require('../prototype/cep/layout'), appearance = require('../prototype/cep/appearance');
+    const style = appearance.defaults(), words = ['one', 'two', 'three', 'four'];
+    const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
+    api.insertBatch(run.sequenceId, words.map((word, i) => ({ text: i % 2 ? words.slice(i - 1, i + 1).join(' ') : word, phraseText: words.slice(i < 2 ? 0 : 2, i < 2 ? 2 : 4).join(' '), phraseIndex: i < 2 ? 0 : 1, startFrame: i * 45, endFrame: i * 45 + 30 })));
+    created.forEach((clip, i) => {
+      const text = JSON.parse(clip.controls.Text.getValue());
+      text.fontEditValue = [i % 2 ? 'ArialMT' : 'TimesNewRomanPSMT']; text.fontSizeEditValue = [40 + i];
+      clip.controls.Text.setValue(JSON.stringify(text));
+      clip.controls['Fill Color'].value = [1, i, 10, 20];
+    });
+    project.activeSequence.selection = [created[direction === 'next' ? 0 : 2]];
+    const before = created.map(c => ({ start: c.start.seconds, end: c.end.seconds, font: JSON.parse(c.controls.Text.getValue()).fontEditValue, color: c.controls['Fill Color'].getColorValue() }));
+    const pair = JSON.parse(api.readPhraseNeighbors(direction));
+    assert.equal(pair.ok, true, pair.error);
+    assert.equal(pair.candidates.length, 1);
+    const neighbor = pair.candidates[0], ordered = direction === 'next' ? [pair.selected, neighbor] : [neighbor, pair.selected];
+    const graphics = ordered.flatMap(p => p.graphics), text = ordered.map(p => p.text).join(' ');
+    const edits = graphics.map((graphic, i) => {
+      const start = i < boundary ? 0 : boundary, end = i < boundary ? boundary : words.length;
+      const placed = layout.state(words.slice(start, end).join(' '), i - start + 1, { ...style, size: graphic.height }, t => t.length * 10);
+      return { text: placed.text, layout: placed };
+    });
+    const change = { context: pair.context, prefix: pair.selected.prefix, text, graphics, edits, splitAfter: boundary, joinPair: { ...pair, neighbor } };
+    const result = JSON.parse(api.updatePhrase(change));
+    assert.equal(result.ok, true, result.error);
+    assert.deepEqual(created.map(c => ({ start: c.start.seconds, end: c.end.seconds, font: JSON.parse(c.controls.Text.getValue()).fontEditValue, color: c.controls['Fill Color'].getColorValue() })), before);
+    assert.equal(JSON.parse(created[boundary - 1].controls.Text.getValue()).textEditValue, words.slice(0, boundary).join(' '));
+    if (boundary < 4) assert.equal(JSON.parse(created[boundary].controls.Text.getValue()).textEditValue, words[boundary]);
+    assert.deepEqual(created.map(c => c.name.split(': ')[0]), words.map((_, i) => i < boundary ? 'Subtitle 1' : 'Subtitle 2'));
+    assert.equal(JSON.parse(api.updatePhrase(change)).ok, false, 'stale pair must not apply twice');
+    assert.equal(JSON.parse(api.readPhrase()).ok, true);
+  }
+});
+
+test('neighbor discovery and regroup reject changed or unsupported native state before writes', () => {
+  for (const scenario of ['timing', 'text', 'selection', 'context', 'boundary', 'invalid-layout', 'overlap', 'missing-word', 'cross-track', 'removed-neighbor']) {
+    const { api, project, created } = host();
+    const words = ['one', 'two', 'three', 'four'];
+    const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
+    api.insertBatch(run.sequenceId, words.map((word, i) => ({ text: i % 2 ? words.slice(i - 1, i + 1).join(' ') : word, phraseIndex: i < 2 ? 0 : 1, startFrame: i * 45, endFrame: i * 45 + 30 })));
+    project.activeSequence.selection = [created[0]];
+    const pair = JSON.parse(api.readPhraseNeighbors('next')), neighbor = pair.candidates[0];
+    assert.equal(pair.ok, true, pair.error);
+    assert.equal(JSON.parse(api.readPhraseNeighbors('previous')).candidates.length, 0);
+    const graphics = pair.selected.graphics.concat(neighbor.graphics);
+    const change = { context: pair.context, prefix: pair.selected.prefix, text: words.join(' '), graphics, splitAfter: 4, edits: graphics.map((g, i) => ({ text: words.slice(0, i + 1).join(' '), layout: g.layout })), joinPair: { ...pair, neighbor } };
+    if (scenario === 'timing') created[3].end.seconds += .1;
+    if (scenario === 'text') {
+      const value = JSON.parse(created[3].controls.Text.getValue()); value.textEditValue = 'three changed'; created[3].controls.Text.setValue(JSON.stringify(value));
+    }
+    if (scenario === 'selection') project.activeSequence.selection = [created[2]];
+    if (scenario === 'context') project.path = 'another.prproj';
+    if (scenario === 'boundary') change.splitAfter = 2;
+    if (scenario === 'invalid-layout') change.edits[3].layout.anchorX = 123;
+    if (scenario === 'overlap') created[2].start.seconds = .5;
+    if (scenario === 'missing-word') created.splice(2, 1);
+    if (scenario === 'cross-track') project.activeSequence.videoTracks[0].clips = { numItems: 1, 0: created[2] };
+    if (scenario === 'removed-neighbor') created[2].name = 'Unmanaged';
+    const before = created.map(c => [c.name, c.controls.Text.getValue(), c.controls.Offset.getValue()]);
+    const result = JSON.parse(api.updatePhrase(change));
+    assert.equal(result.ok, false, scenario);
+    assert.match(result.error, /Updated 0 graphics/, scenario);
+    assert.deepEqual(created.map(c => [c.name, c.controls.Text.getValue(), c.controls.Offset.getValue()]), before, scenario);
+  }
+});
+
 function host({ unsupportedText = false, failInsertAt = -1, templateExists = true, withoutJson = false, initialize = true, timebase = '8467200000' } = {}) {
   const original = { name: 'Original edit', sequenceID: 'original', importMGT() { assert.fail('must not insert into the original sequence'); } };
   const created = [];
@@ -371,6 +440,75 @@ test('parent follows playhead and sync rereads the latest style without changing
   assert.deepEqual(JSON.parse(created[2].controls.Text.getValue()).fontEditValue, ['Heebo']);
   project.activeSequence.sequenceID = 'other';
   assert.equal(JSON.parse(api.syncSelectedToParent()).ok, false);
+});
+
+test('parent sync reports completed graphics and freezes the parent style for the run', () => {
+  const { api, project, created } = host();
+  const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
+  api.insertBatch(run.sequenceId, [0, 1, 2].map(i => ({ text: 'word' + i, phraseIndex: i, startFrame: i * 30, endFrame: (i + 1) * 30 })));
+  project.activeSequence.playhead = .5;
+  assert.equal(JSON.parse(api.setParentFromPlayhead()).ok, true);
+  const source = JSON.parse(created[0].controls.Text.getValue()); source.fontEditValue = ['Arial']; created[0].controls.Text.setValue(JSON.stringify(source));
+  project.activeSequence.selection = [created[1], created[2]];
+  const prepared = JSON.parse(api.beginParentSync());
+  assert.equal(prepared.ok, true, prepared.error);
+  assert.equal(prepared.completed, 0); assert.equal(prepared.total, 2);
+  assert.equal(JSON.parse(created[1].controls.Text.getValue()).fontEditValue[0], 'Heebo');
+  source.fontEditValue = ['Courier']; created[0].controls.Text.setValue(JSON.stringify(source));
+  for (let completed = 0; completed < 2; completed++) {
+    const batch = JSON.parse(api.applyParentSyncBatch(prepared.runId, completed));
+    assert.equal(batch.ok, true, batch.error);
+    assert.equal(batch.completed, completed + 1); assert.equal(batch.total, 2);
+    assert.equal(JSON.parse(created[completed + 1].controls.Text.getValue()).fontEditValue[0], 'Arial');
+    assert.equal(JSON.parse(created[completed + 1].controls.Text.getValue()).textEditValue, 'word' + (completed + 1));
+  }
+  assert.equal(JSON.parse(api.applyParentSyncBatch(prepared.runId, 2)).ok, false);
+});
+
+test('parent sync keeps the original targets when selection is cleared or changed', () => {
+  const { api, project, created } = host();
+  const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
+  api.insertBatch(run.sequenceId, [0, 1, 2, 3].map(i => ({ text: 'word' + i, phraseIndex: i, startFrame: i * 30, endFrame: (i + 1) * 30 })));
+  project.activeSequence.playhead = .5; api.setParentFromPlayhead();
+  const source = JSON.parse(created[0].controls.Text.getValue()); source.fontEditValue = ['Arial']; created[0].controls.Text.setValue(JSON.stringify(source));
+  project.activeSequence.selection = [created[1], created[2]];
+  const prepared = JSON.parse(api.beginParentSync());
+  project.activeSequence.selection = [];
+  assert.equal(JSON.parse(api.applyParentSyncBatch(prepared.runId, 0)).completed, 1);
+  project.activeSequence.selection = [created[3]];
+  assert.equal(JSON.parse(api.applyParentSyncBatch(prepared.runId, 1)).completed, 2);
+  assert.deepEqual(created.slice(1).map(c => JSON.parse(c.controls.Text.getValue()).fontEditValue[0]), ['Arial', 'Arial', 'Heebo']);
+  assert.deepEqual(created.map(c => JSON.parse(c.controls.Text.getValue()).textEditValue), ['word0', 'word1', 'word2', 'word3']);
+});
+
+test('batched parent sync validates every target up front and stops safely on mid-run changes', () => {
+  for (const scenario of ['preflight', 'removed', 'timing', 'sequence', 'text', 'animated', 'duplicate-batch', 'write-failure']) {
+    const { api, project, created } = host();
+    const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
+    api.insertBatch(run.sequenceId, [0, 1, 2].map(i => ({ text: 'word' + i, phraseIndex: i, startFrame: i * 30, endFrame: (i + 1) * 30 })));
+    project.activeSequence.playhead = .5; api.setParentFromPlayhead();
+    project.activeSequence.selection = [created[1], created[2]];
+    const before = created[1].controls.Text.getValue();
+    if (scenario === 'preflight') created[2].controls.Size.isTimeVarying = () => true;
+    const prepared = JSON.parse(api.beginParentSync());
+    if (scenario === 'preflight') {
+      assert.equal(prepared.ok, false); assert.equal(created[1].controls.Text.getValue(), before); continue;
+    }
+    assert.equal(JSON.parse(api.applyParentSyncBatch(prepared.runId, 0)).ok, true);
+    if (scenario === 'removed') project.activeSequence.videoTracks[1].clips = { numItems: 2, 0: created[0], 1: created[1] };
+    if (scenario === 'timing') created[2].start.seconds += .1;
+    if (scenario === 'sequence') project.activeSequence.sequenceID = 'other';
+    if (scenario === 'text') {
+      const text = JSON.parse(created[2].controls.Text.getValue()); text.textEditValue = 'changed'; created[2].controls.Text.setValue(JSON.stringify(text));
+    }
+    if (scenario === 'animated') created[2].controls.Size.isTimeVarying = () => true;
+    if (scenario === 'write-failure') created[2].controls.Text.setValue = () => { throw new Error('Native write failed'); };
+    const nextBefore = created[2].controls.Text.getValue();
+    const result = JSON.parse(api.applyParentSyncBatch(prepared.runId, scenario === 'duplicate-batch' ? 0 : 1));
+    assert.equal(result.ok, false, scenario);
+    assert.match(result.error, /1 of 2/, scenario);
+    assert.equal(created[2].controls.Text.getValue(), nextBefore, scenario);
+  }
 });
 
 test('parent selection rejects gaps and ambiguous overlapping graphics', () => {

@@ -4,6 +4,7 @@ let busy = false;
 let generating = false;
 let cancelled = false;
 let phraseSnapshot = null;
+let joinSnapshot = null;
 let parentReady = false;
 let renderedPlan = null;
 let previewClips = [];
@@ -90,7 +91,7 @@ function appearance() {
 
 function host(expression) {
   const root = window.__adobe_cep__.getSystemPath('extension');
-  const bootstrap = 'if(typeof YTSubtitle==="undefined"||YTSubtitle.apiVersion!==11){$.evalFile(new File(' + argument(root + '/host.jsx') + '));}YTSubtitle.initialize(' + argument(root) + ');';
+  const bootstrap = 'if(typeof YTSubtitle==="undefined"||YTSubtitle.apiVersion!==14){$.evalFile(new File(' + argument(root + '/host.jsx') + '));}YTSubtitle.initialize(' + argument(root) + ');';
   return new Promise((resolve, reject) => window.__adobe_cep__.evalScript(bootstrap + expression, raw => {
     try {
       if (raw === 'EvalScript error.') throw new Error('Subtitle Generator could not connect to Premiere. Close and reopen this panel, then try again.');
@@ -114,6 +115,9 @@ function controls() {
   const splitAfter = Number(element('split-after').value), canSplit = !!phraseSnapshot && splitAfter >= 1 && splitAfter < editWords().length;
   element('split-after').disabled = busy || !phraseSnapshot || editWords().length < 2;
   element('split-phrase').disabled = busy || !!pendingRun || !canSplit;
+  ['join-direction', 'load-neighbor'].forEach(id => { element(id).disabled = busy || !!pendingRun || !phraseSnapshot; });
+  element('join-neighbor').disabled = busy || !!pendingRun || !joinSnapshot;
+  ['join-boundary', 'apply-join'].forEach(id => { element(id).disabled = busy || !!pendingRun || !joinSnapshot || !joinSnapshot.neighbor; });
   if (!phraseSnapshot) element('split-preview').textContent = '';
   ['characters', 'single-word', 'punctuation', 'capitalization', 'protected-words', 'font-search', 'text-color-hex', 'highlight-color-hex'].concat(appearanceIds).forEach(id => { element(id).disabled = busy || !settingsHistory; });
   element('reset-style').disabled = busy || !settingsHistory;
@@ -317,9 +321,41 @@ element('capture-style').addEventListener('click', () => {
     if (!parentReady) element('parent-status').textContent = 'No parent set.';
   });
 });
-element('apply-style').addEventListener('click', () => editSelected('YTSubtitle.syncSelectedToParent()'));
+element('apply-style').addEventListener('click', async () => {
+  if (busy) return;
+  const button = element('apply-style'), progress = element('style-sync-progress');
+  busy = true; controls();
+  let completed = 0, total = 0;
+  button.textContent = 'Syncing…';
+  button.setAttribute('aria-busy', 'true');
+  progress.max = 1; progress.value = 0;
+  progress.hidden = false;
+  element('style-sync-status').textContent = 'Syncing: checking selected graphics…';
+  try {
+    const run = await host('YTSubtitle.beginParentSync()');
+    if (!Number.isInteger(run.total) || run.total < 1 || !Number.isInteger(run.runId)) throw new Error('Premiere returned invalid sync progress.');
+    total = run.total; progress.max = total;
+    while (completed < total) {
+      element('style-sync-status').textContent = 'Synced ' + completed + ' / ' + total + ' graphics (' + Math.floor(completed / total * 100) + '%).';
+      // One graphic per call lets the panel paint confirmed progress between native writes.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const batch = await host('YTSubtitle.applyParentSyncBatch(' + argument(run.runId) + ',' + completed + ')');
+      if (batch.total !== total || batch.completed !== completed + 1) throw new Error('Premiere returned unexpected sync progress.');
+      completed = batch.completed; progress.value = completed;
+    }
+    element('status').textContent = 'Synced ' + completed + ' / ' + total + ' graphics (100%). Text and timing preserved.';
+  } catch (error) { element('status').textContent = error.message; }
+  finally {
+    button.textContent = 'Sync selected to parent';
+    button.setAttribute('aria-busy', 'false');
+    progress.hidden = total === 0;
+    element('style-sync-status').textContent = element('status').textContent;
+    busy = false; controls();
+  }
+});
 element('read-phrase').addEventListener('click', () => {
   phraseSnapshot = null;
+  resetJoin();
   return editSelected('YTSubtitle.readPhrase()', result => {
     phraseSnapshot = result; element('phrase-text').value = result.text;
     element('split-after').value = ''; renderSplitOptions();
@@ -342,10 +378,11 @@ function renderSplitOptions() {
   select.value = words.length > 1 ? String(after) : '';
   updateSplitPreview();
 }
-element('phrase-text').addEventListener('input', renderSplitOptions);
+element('phrase-text').addEventListener('input', () => { resetJoin(); renderSplitOptions(); });
 element('split-after').addEventListener('change', updateSplitPreview);
 function savePhrase(split = false) {
   if (!phraseSnapshot) return;
+  resetJoin();
   if (split && pendingRun) { element('status').textContent = 'Finish or discard the paused generation before splitting phrases.'; return; }
   return editSelected(async () => {
     const current = await host('YTSubtitle.readPhrase()');
@@ -360,6 +397,80 @@ function savePhrase(split = false) {
 }
 element('update-phrase').addEventListener('click', () => savePhrase());
 element('split-phrase').addEventListener('click', () => savePhrase(true));
+
+function resetJoin() {
+  joinSnapshot = null;
+  element('join-options').hidden = true;
+  element('join-preview').textContent = '';
+  element('join-status').textContent = 'Read a phrase above, then load its neighbor.';
+}
+function joinWords() {
+  const pair = joinSnapshot.direction === 'next' ? [joinSnapshot.selected, joinSnapshot.neighbor] : [joinSnapshot.neighbor, joinSnapshot.selected];
+  return { pair, words: pair.map(phrase => phrase.text).join(' ').split(/\s+/), graphics: pair.flatMap(phrase => phrase.graphics) };
+}
+function previewJoin() {
+  if (!joinSnapshot || !joinSnapshot.neighbor) { element('join-preview').textContent = ''; controls(); return; }
+  const { words } = joinWords(), after = Number(element('join-boundary').value);
+  element('join-preview').textContent = after === words.length ? 'Joined: ' + words.join(' ') : '1: ' + words.slice(0, after).join(' ') + ' | 2: ' + words.slice(after).join(' ');
+  controls();
+}
+function chooseNeighbor() {
+  joinSnapshot.neighbor = joinSnapshot.candidates.find(phrase => phrase.prefix === element('join-neighbor').value) || null;
+  const select = element('join-boundary'); select.innerHTML = '';
+  if (joinSnapshot.neighbor) {
+    const { pair, words } = joinWords(), original = pair[0].graphics.length;
+    const joined = document.createElement('option'); joined.value = String(words.length); joined.textContent = 'Join into one phrase'; select.appendChild(joined);
+    words.slice(0, -1).forEach((word, i) => {
+      if (i + 1 === original) return;
+      const option = document.createElement('option'); option.value = String(i + 1); option.textContent = 'After word ' + (i + 1) + ': ' + word; select.appendChild(option);
+    });
+    select.value = String(words.length);
+    element('join-status').textContent = 'Current: ' + pair[0].text + ' | ' + pair[1].text;
+  }
+  previewJoin();
+}
+element('join-direction').addEventListener('change', () => { resetJoin(); controls(); });
+element('join-neighbor').addEventListener('change', chooseNeighbor);
+element('join-boundary').addEventListener('change', previewJoin);
+element('load-neighbor').addEventListener('click', () => {
+  if (busy || pendingRun || !phraseSnapshot) return;
+  resetJoin();
+  const direction = element('join-direction').value;
+  element('join-status').textContent = 'Loading neighbor…';
+  return editSelected(async () => {
+    if (element('phrase-text').value.trim().replace(/\r\n|\r/g, '\n') !== phraseSnapshot.text.trim().replace(/\r\n|\r/g, '\n')) throw new Error('Update or read the phrase before joining unsaved text.');
+    return 'YTSubtitle.readPhraseNeighbors(' + argument(direction) + ')';
+  }, result => {
+    if (!SubtitleIdentity.same(result.context, phraseSnapshot.context) || result.selected.prefix !== phraseSnapshot.prefix) throw new Error('Selection changed. Read the selected phrase again.');
+    if (!result.candidates.length) { element('join-status').textContent = 'No ' + direction + ' phrase on this track.'; return; }
+    joinSnapshot = { ...result, direction, neighbor: null };
+    const select = element('join-neighbor'); select.innerHTML = '';
+    if (result.candidates.length > 1) {
+      const option = document.createElement('option'); option.value = ''; option.textContent = 'Choose a neighbor'; select.appendChild(option);
+    }
+    result.candidates.forEach(phrase => { const option = document.createElement('option'); option.value = phrase.prefix; option.textContent = phrase.text; select.appendChild(option); });
+    select.value = result.candidates.length === 1 ? result.candidates[0].prefix : '';
+    element('join-options').hidden = false;
+    element('join-status').textContent = 'Multiple neighbors found. Choose the intended phrase.';
+    chooseNeighbor();
+  }).then(() => {
+    if (element('join-status').textContent === 'Loading neighbor…') element('join-status').textContent = element('status').textContent;
+  });
+});
+element('apply-join').addEventListener('click', () => {
+  if (busy || pendingRun || !phraseSnapshot || !joinSnapshot || !joinSnapshot.neighbor) return;
+  return editSelected(() => {
+    const { words, graphics } = joinWords(), boundary = Number(element('join-boundary').value), placement = appearance();
+    if (!Number.isInteger(boundary) || boundary < 1 || boundary > words.length) throw new Error('Choose a valid resulting boundary.');
+    const lines = graphics.some(graphic => /[\r\n]/.test(graphic.text)) ? 2 : 1;
+    const edits = graphics.map((graphic, i) => {
+      const start = i < boundary ? 0 : boundary, end = i < boundary ? boundary : words.length;
+      const placed = SubtitleLayout.state(words.slice(start, end).join(' '), i - start + 1, { ...placement, size: graphic.height, lines }, measureCaption(graphic));
+      return { text: placed.text, layout: placed };
+    });
+    return 'YTSubtitle.updatePhrase(' + argument({ context: joinSnapshot.context, prefix: phraseSnapshot.prefix, text: words.join(' '), graphics, edits, splitAfter: boundary, joinPair: joinSnapshot }) + ')';
+  }, () => { phraseSnapshot = null; resetJoin(); element('phrase-text').value = ''; renderSplitOptions(); });
+});
 
 function updateAppearance(group) {
   try {
@@ -487,6 +598,7 @@ const sessions = createTranscriptSessions({
     if (settingsHistory) settingsHistory.end();
     settingsHistory = context ? null : createSettingsHistory(currentSettings());
     loaded = null; transcriptFresh = false; parentReady = false; phraseSnapshot = null;
+    resetJoin();
     element('parent-status').textContent = 'Set a parent in this timeline to sync its graphics.';
     element('sequence-label').textContent = context ? 'Timeline: ' + context.sequenceName : 'Open a project and timeline in Premiere.';
     element('sequence-label').title = context ? context.sequenceName : '';

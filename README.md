@@ -78,6 +78,8 @@ Settings and transcript snapshots are remembered per project and sequence. Autom
 
 To separate a phrase that runs across two sentences, use **Edit → Read selected phrase**, choose the word under **Split phrase after**, check the two-part preview, then click **Split into two phrases**. Each half recalculates its layout using the current Style alignment and position, with its own word reveal. Existing graphics, fonts and timing are preserved. You can also correct the text before splitting. Read either resulting phrase to edit or split it again; finish or discard any paused generation first.
 
+To combine neighboring phrases or transfer their ending/starting words, read a phrase and expand **Join phrases or move their boundary**. Choose **Previous** or **Next**, then **Load neighbor**. Select **Join into one phrase** or a new word boundary, inspect the preview, and click **Apply regrouping**. Neighbors must be on the same track; overlapping or incomplete word graphics must be corrected first. Timing and gaps stay intact. Placement uses current Style alignment, position and Default; existing fonts, sizes, colors and animation stay with each graphic. Mixed styles remain mixed, and existing two-line output is rebalanced. Update unsaved text and finish or discard paused generation first. Read the result again to continue editing.
+
 **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo panel settings. While typing, fields retain normal text undo. Panel history lasts while the panel is open; timeline operations use Premiere's own undo.
 
 ## Compatibility
@@ -95,6 +97,7 @@ See the [compatibility record](docs/premiere-compatibility.md) for the evidence 
 ## Limits
 
 - **Parent Sync copies static template style.** It preserves destination text and timing and only changes selected graphics. Added effects such as S_Shake, Motion, Transform and Drop Shadow are not copied; existing destination effects remain. Keyframed template style controls block Sync. Use Premiere's Paste Attributes for separate effects.
+- **Sync progress counts completed graphics.** Sync keeps the target list selected when you start; you can click away or select other clips while it continues. The bar advances after each graphic finishes. Switching sequences or removing, moving, trimming or editing a queued target stops Sync safely. If Sync stops, completed graphics remain updated and the message reports the completed count.
 - **Resume lasts for the open panel.** Pause finishes the current batch; switching sequences also pauses. Return to the original sequence and resume before moving its generated subtitle clips. Closing the panel or Premiere loses continuation; completed graphics remain.
 - **Phrase corrections retain clip boundaries.** Read a selected generated phrase, edit its text, then update. Duplicate or delete word graphics first if changing the word count.
 - **Removing the final word keeps its layout reference.** References are saved locally per project and sequence when generating, reading or updating a phrase. For older output, Read the intact phrase once before deleting its final graphic; that clip may contain the only complete phrase text. Removing graphics keeps the remaining clips' timing, including any gaps you leave.
@@ -110,7 +113,7 @@ Node.js 20 or later; no package installation required:
 npm test
 ```
 
-**105 tests pass** across parsing, grouping, sequence identity, generation guards, pause/resume, phrase updates, parent style copying and panel behavior. Live checks also cover rendered alignment and two-line reveal, keyboard undo, pinned preview, 64 layout combinations and automated accessibility audits. These checks do not establish cross-version compatibility or screen-reader support.
+**138 tests pass** across parsing, grouping, sequence identity, generation guards, pause/resume, phrase updates, joining/boundary changes, parent style copying, measured Sync progress and panel behavior. Earlier live checks cover rendered alignment and two-line reveal, keyboard undo, pinned preview, 64 layout combinations and automated accessibility audits. The latest layout, phrase-joining and batched Sync changes have not been checked live in Premiere. These checks do not establish cross-version compatibility or screen-reader support.
 
 - [Workflow and native verification](docs/transcript-generator.md)
 - [UI review and current findings](docs/ui-polish-review.md)

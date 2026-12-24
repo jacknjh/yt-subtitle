@@ -137,13 +137,14 @@ test('discard forgets the pending run without deleting completed timeline graphi
 });
 
 test('parent buttons call the playhead and latest-style APIs and enable sync only after success', async () => {
-  const p = panel(expression => ({ ok: true, parentName: 'Subtitle 2: Hello', note: expression }));
+  const p = panel(expression => expression.endsWith('YTSubtitle.beginParentSync()') ? { ok: true, runId: 1, total: 1, completed: 0 } : { ok: true, parentName: 'Subtitle 2: Hello', completed: 1, total: 1, note: expression });
   assert.equal(p.elements['apply-style'].disabled, true);
   await p.elements['capture-style'].events.click();
   assert(p.calls[0].endsWith('YTSubtitle.setParentFromPlayhead()'));
   assert.equal(p.elements['apply-style'].disabled, false);
   await p.elements['apply-style'].events.click();
-  assert(p.calls[1].endsWith('YTSubtitle.syncSelectedToParent()'));
+  assert(p.calls[1].endsWith('YTSubtitle.beginParentSync()'));
+  assert(p.calls[2].endsWith('YTSubtitle.applyParentSyncBatch(1,0)'));
 });
 
 test('invalid appearance stops generation before any host mutation', async () => {
@@ -154,12 +155,63 @@ test('invalid appearance stops generation before any host mutation', async () =>
   assert.equal(p.calls.length, 0);
 });
 
+test('parent sync advances only after confirmed graphics and preserves progress on failure', async () => {
+  for (const fail of [false, true]) {
+    const p = panel(() => ({ ok: true, parentName: 'Subtitle 1: Hello' }));
+    await p.elements['capture-style'].events.click();
+    let finish, calls = 0;
+    p.context.window.__adobe_cep__.evalScript = (expression, callback) => {
+      calls++; finish = callback;
+    };
+    const pending = p.elements['apply-style'].events.click();
+    assert.equal(p.elements['apply-style'].textContent, 'Syncing…');
+    assert.equal(p.elements['apply-style']['aria-busy'], 'true');
+    assert.equal(p.elements['apply-style'].disabled, true);
+    assert.equal(p.elements['style-sync-progress'].hidden, false);
+    assert.match(p.elements['style-sync-status'].textContent, /Syncing/);
+    await p.elements['apply-style'].events.click();
+    assert.equal(calls, 1);
+    finish(JSON.stringify({ ok: true, runId: 7, completed: 0, total: 2 }));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(p.elements['style-sync-progress'].max, 2);
+    assert.equal(p.elements['style-sync-progress'].value, 0);
+    finish(JSON.stringify({ ok: true, completed: 1, total: 2 }));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(p.elements['style-sync-progress'].value, 1);
+    assert.match(p.elements['style-sync-status'].textContent, /1 \/ 2.*50%/);
+    finish(JSON.stringify(fail ? { ok: false, error: 'Selection changed. Completed 1 of 2 graphics.' } : { ok: true, completed: 2, total: 2 }));
+    await pending;
+    assert.equal(p.elements['apply-style'].textContent, 'Sync selected to parent');
+    assert.equal(p.elements['apply-style']['aria-busy'], 'false');
+    assert.equal(p.elements['apply-style'].disabled, false);
+    assert.equal(p.elements['style-sync-progress'].hidden, false);
+    assert.equal(p.elements['style-sync-progress'].value, fail ? 1 : 2);
+    assert.match(p.elements['style-sync-status'].textContent, fail ? /Completed 1 of 2/ : /2 \/ 2.*100%/);
+  }
+});
+
 test('a failed parent pick clears pending feedback and leaves sync disabled', async () => {
   const p = panel(() => ({ ok: false, error: 'Move the playhead over a subtitle.' }));
   await p.elements['capture-style'].events.click();
   assert.equal(p.elements['parent-status'].textContent, 'No parent set.');
   assert.equal(p.elements['apply-style'].disabled, true);
   assert.match(p.elements.status.textContent, /Move the playhead/);
+});
+
+test('sync rejects preflight failures and unexpected progress without showing false completion', async () => {
+  for (const preflightFailure of [false, true]) {
+    const p = panel(expression => {
+      if (expression.endsWith('YTSubtitle.setParentFromPlayhead()')) return { ok: true, parentName: 'Parent' };
+      if (expression.endsWith('YTSubtitle.beginParentSync()')) return preflightFailure ? { ok: false, error: 'Select graphics first.' } : { ok: true, runId: 9, completed: 0, total: 2 };
+      return { ok: true, completed: 2, total: 2 };
+    });
+    await p.elements['capture-style'].events.click();
+    await p.elements['apply-style'].events.click();
+    assert.equal(p.elements['apply-style'].disabled, false);
+    assert.equal(p.elements['style-sync-progress'].value, 0);
+    assert.equal(p.elements['style-sync-progress'].hidden, preflightFailure);
+    assert.match(p.elements['style-sync-status'].textContent, preflightFailure ? /Select graphics/ : /unexpected sync progress/);
+  }
 });
 
 test('invalid appearance pauses the preview so it can restart after correction', () => {
@@ -508,4 +560,71 @@ test('a phrase split requires two words and is blocked while generation is pause
   await p.elements['split-phrase'].events.click();
   assert.equal(p.calls.length, before);
   assert.match(p.elements.status.textContent, /generation/i);
+});
+
+test('joining previews chronological words and applies full joins or a new boundary', async () => {
+  for (const direction of ['previous', 'next']) for (const boundary of [1, 3, 4]) for (const lines of [1, 2]) {
+    let pair, update;
+    const p = panel(expression => {
+      if (expression.endsWith('YTSubtitle.readPhrase()')) return { ok: true, context: pair.context, ...pair.selected };
+      if (expression.includes('YTSubtitle.readPhraseNeighbors(')) return pair;
+      update = JSON.parse(expression.match(/YTSubtitle.updatePhrase\((.*)\)$/)[1]);
+      return { ok: true, note: 'Regrouped.' };
+    });
+    const graphic = word => ({ id: word, text: word, font: 'ArialMT', size: 40, height: 40 });
+    const first = { prefix: 'Subtitle 1: ', text: 'one two', graphics: [graphic('one'), graphic('one two')] };
+    const second = { prefix: 'Subtitle 2: ', text: 'three four', graphics: [graphic('three'), graphic('three four')] };
+    if (lines === 2) second.graphics[1].text = 'three\rfour';
+    pair = { ok: true, direction, context: { ...p.source, projectId: 'project' }, selected: direction === 'next' ? first : second, candidates: [direction === 'next' ? second : first] };
+    p.elements.alignment.value = 'left';
+    p.elements['position-x'].value = '65'; p.elements['position-y'].value = '80';
+    p.elements['join-direction'].value = direction;
+    await p.elements['read-phrase'].events.click();
+    await p.elements['load-neighbor'].events.click();
+    assert.equal(p.elements['join-options'].hidden, false);
+    assert.equal(p.elements['join-boundary'].value, '4');
+    assert.match(p.elements['join-preview'].textContent, /one two three four/);
+    p.elements['join-boundary'].value = String(boundary);
+    p.elements['join-boundary'].events.change();
+    if (boundary < 4) assert.match(p.elements['join-preview'].textContent, /1:.*2:/);
+    await p.elements['apply-join'].events.click();
+    assert.equal(update.splitAfter, boundary);
+    assert.equal(update.text, 'one two three four');
+    assert.equal(update.joinPair.neighbor.prefix, pair.candidates[0].prefix);
+    assert.equal(update.edits[0].layout.anchorX, 0);
+    assert.equal(update.edits[0].layout.anchorY, lines === 2 && boundary > 1 ? 0 : 50);
+    assert(Math.abs(update.edits[0].layout.offset[0] - .15) < 1e-9);
+    assert.equal(update.edits[boundary - 1].text.replace(/\s+/g, ' '), ['one', 'two', 'three', 'four'].slice(0, boundary).join(' '));
+    if (boundary < 4) assert.equal(update.edits[boundary].text, ['one', 'two', 'three', 'four'][boundary]);
+    assert.equal(p.elements['apply-join'].disabled, true);
+    assert.equal(p.elements['join-options'].hidden, true);
+  }
+});
+
+test('neighbor discovery handles missing and ambiguous neighbors and blocks paused or unsaved edits', async () => {
+  let candidates = [], calls = 0;
+  const p = panel(expression => {
+    calls++;
+    if (expression.endsWith('YTSubtitle.readPhrase()')) return { ok: true, context: { ...p.source, projectId: 'project' }, prefix: 'Subtitle 1: ', text: 'one two' };
+    return { ok: true, context: { ...p.source, projectId: 'project' }, selected: { prefix: 'Subtitle 1: ', text: 'one two', graphics: [] }, candidates };
+  });
+  p.elements['join-direction'].value = 'next';
+  await p.elements['read-phrase'].events.click();
+  await p.elements['load-neighbor'].events.click();
+  assert.match(p.elements['join-status'].textContent, /No next phrase/i);
+  candidates = ['Subtitle 2: ', 'Subtitle 3: '].map(prefix => ({ prefix, text: 'three four', graphics: [] }));
+  await p.elements['load-neighbor'].events.click();
+  assert.equal(p.elements['join-neighbor'].value, '');
+  assert.equal(p.elements['apply-join'].disabled, true);
+  assert.match(p.elements['join-status'].textContent, /choose/i);
+  p.elements['phrase-text'].value = 'changed words';
+  const before = calls;
+  await p.elements['load-neighbor'].events.click();
+  assert.equal(calls, before);
+  assert.match(p.elements.status.textContent, /Update or read/i);
+  p.elements['phrase-text'].value = 'one two';
+  vm.runInContext('pendingRun = { inserted: 1 }; controls();', p.context);
+  await p.elements['load-neighbor'].events.click();
+  assert.equal(calls, before);
+  assert.equal(p.elements['load-neighbor'].disabled, true);
 });

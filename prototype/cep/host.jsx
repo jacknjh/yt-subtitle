@@ -302,46 +302,53 @@ var YTSubtitle = (function () {
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) }); }
     }
 
+    function styleTargets(selection) {
+        if (!selection.length) throw new Error('Select the subtitle graphics to style.');
+        var targets = [];
+        var i, j;
+        for (i = 0; i < selection.length; i++) {
+            var properties = graphicProperties(selection[i]);
+            var textParameter = properties.getParamForDisplayName('Text');
+            var text = JSON.parse(textParameter.getValue());
+            if (typeof text.textEditValue !== 'string' || !text.fontTextRunLength || text.fontTextRunLength.length !== 1) throw new Error('A selected graphic has unsupported text formatting.');
+            for (j = 0; j < styleControls.length; j++) {
+                var control = properties.getParamForDisplayName(styleControls[j]);
+                if (!control || control.isTimeVarying()) throw new Error('A selected graphic has unsupported or animated style controls.');
+            }
+            for (j = 0; j < styleColors.length; j++) {
+                var color = properties.getParamForDisplayName(styleColors[j]);
+                if (!color || color.isTimeVarying()) throw new Error('A selected graphic has unsupported or animated colors.');
+            }
+            targets.push({ properties: properties, parameter: textParameter, text: text });
+        }
+        return targets;
+    }
+
+    function writeStyleTarget(target, style) {
+        for (var key in style.text) if (style.text.hasOwnProperty(key) && /^font/.test(key) && key !== 'fontTextRunLength') target.text[key] = style.text[key];
+        target.parameter.setValue(JSON.stringify(target.text), true);
+        for (var j = 0; j < styleControls.length; j++) setControl(target.properties, styleControls[j], style.values[styleControls[j]]);
+        for (j = 0; j < styleColors.length; j++) {
+            var rgba = style.colors[styleColors[j]];
+            target.properties.getParamForDisplayName(styleColors[j]).setColorValue(rgba[0], rgba[1], rgba[2], rgba[3], true);
+        }
+    }
+
     function applyStyle() {
         var updated = 0;
         try {
             var current = context();
             if (!savedStyle || current.sequenceId !== savedStyle.context.sequenceId || current.projectPath !== savedStyle.context.projectPath) throw new Error('Capture a style source in this sequence first.');
-            var selection = app.project.activeSequence.getSelection();
-            if (!selection.length) throw new Error('Select the subtitle graphics to style.');
-            var targets = [];
-            var i, j;
-            for (i = 0; i < selection.length; i++) {
-                var properties = graphicProperties(selection[i]);
-                var textParameter = properties.getParamForDisplayName('Text');
-                var text = JSON.parse(textParameter.getValue());
-                if (typeof text.textEditValue !== 'string' || !text.fontTextRunLength || text.fontTextRunLength.length !== 1) throw new Error('A selected graphic has unsupported text formatting.');
-                for (j = 0; j < styleControls.length; j++) {
-                    var control = properties.getParamForDisplayName(styleControls[j]);
-                    if (!control || control.isTimeVarying()) throw new Error('A selected graphic has unsupported or animated style controls.');
-                }
-                for (j = 0; j < styleColors.length; j++) {
-                    var color = properties.getParamForDisplayName(styleColors[j]);
-                    if (!color || color.isTimeVarying()) throw new Error('A selected graphic has unsupported or animated colors.');
-                }
-                targets.push({ properties: properties, parameter: textParameter, text: text });
-            }
-            for (i = 0; i < targets.length; i++) {
-                var target = targets[i];
-                for (var key in savedStyle.text) if (savedStyle.text.hasOwnProperty(key) && /^font/.test(key) && key !== 'fontTextRunLength') target.text[key] = savedStyle.text[key];
-                target.parameter.setValue(JSON.stringify(target.text), true);
-                for (j = 0; j < styleControls.length; j++) setControl(target.properties, styleControls[j], savedStyle.values[styleControls[j]]);
-                for (j = 0; j < styleColors.length; j++) {
-                    var rgba = savedStyle.colors[styleColors[j]];
-                    target.properties.getParamForDisplayName(styleColors[j]).setColorValue(rgba[0], rgba[1], rgba[2], rgba[3], true);
-                }
+            var targets = styleTargets(app.project.activeSequence.getSelection());
+            for (var i = 0; i < targets.length; i++) {
+                writeStyleTarget(targets[i], savedStyle);
                 updated++;
             }
             return JSON.stringify({ ok: true, note: 'Applied typography, colors, spacing, position and template animation settings to ' + updated + ' selected graphics.' });
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) + ' Updated ' + updated + ' graphics before stopping.' }); }
     }
 
-    var parent = null;
+    var parent = null, parentSync = null, parentSyncId = 0;
     function setParentFromPlayhead() {
         parent = null;
         try {
@@ -363,7 +370,8 @@ var YTSubtitle = (function () {
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) }); }
     }
 
-    function syncSelectedToParent() {
+    function syncSelectedToParent(prepareOnly) {
+        if (prepareOnly) parentSync = null;
         try {
             var current = context();
             if (!parent || current.sequenceId !== parent.context.sequenceId || current.projectPath !== parent.context.projectPath) throw new Error('Set a parent in this sequence first.');
@@ -375,29 +383,107 @@ var YTSubtitle = (function () {
             if (!source) throw new Error('The parent graphic was removed. Set another parent.');
             var captured = JSON.parse(captureStyle(source));
             if (!captured.ok) throw new Error(captured.error);
+            if (prepareOnly) {
+                var selection = sequence.getSelection(), targets = styleTargets(selection), snapshots = [];
+                for (var s = 0; s < selection.length; s++) snapshots.push({ id: selection[s].nodeId, start: selection[s].start.seconds, end: selection[s].end.seconds, text: JSON.stringify(targets[s].text) });
+                parentSync = { id: ++parentSyncId, context: current, style: savedStyle, snapshots: snapshots, completed: 0 };
+                return JSON.stringify({ ok: true, runId: parentSync.id, completed: 0, total: snapshots.length });
+            }
             return applyStyle();
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) }); }
     }
 
-    function selectedPhrase() {
+    function applyParentSyncBatch(runId, completed) {
+        var run = parentSync, writing = false;
+        try {
+            if (!run || run.id !== runId || completed !== run.completed) throw new Error('Sync progress changed. Start Sync again.');
+            if (!SubtitleIdentity.same(context(), run.context)) throw new Error('Sequence changed. Return to the original timeline and start Sync again.');
+            var expected = run.snapshots[run.completed], clip = null, tracks = app.project.activeSequence.videoTracks;
+            for (var t = 0; t < tracks.numTracks && !clip; t++) {
+                var clips = tracks[t].clips, count = clips.numItems;
+                for (var i = 0; i < count; i++) {
+                    var candidate = clips[i];
+                    if (candidate.nodeId === expected.id) { clip = candidate; break; }
+                }
+            }
+            if (!clip) throw new Error('A queued graphic was removed. Start Sync again.');
+            if (clip.start.seconds !== expected.start || clip.end.seconds !== expected.end) throw new Error('A queued graphic was moved or trimmed. Start Sync again.');
+            var target = styleTargets([clip])[0];
+            if (JSON.stringify(target.text) !== expected.text) throw new Error('Graphic text changed. Start Sync again.');
+            writing = true;
+            writeStyleTarget(target, run.style);
+            writing = false; run.completed++;
+            if (run.completed === run.snapshots.length) parentSync = null;
+            return JSON.stringify({ ok: true, completed: run.completed, total: run.snapshots.length });
+        } catch (error) {
+            parentSync = null;
+            return JSON.stringify({ ok: false, error: String(error.message || error) + (run ? ' Completed ' + run.completed + ' of ' + run.snapshots.length + ' graphics.' : '') + (writing ? ' The current graphic may be partially updated.' : '') });
+        }
+    }
+
+    function selectedPhrase(prefixOverride) {
         var sequence = app.project.activeSequence;
         var selection = sequence.getSelection();
         if (selection.length !== 1) throw new Error('Select one generated subtitle graphic in the phrase.');
         var match = /^Subtitle (\d+): /.exec(selection[0].name);
         if (!match) throw new Error('This graphic has no generated phrase identifier.');
-        var prefix = 'Subtitle ' + match[1] + ': ';
-        var clips = [];
+        var prefix = prefixOverride || 'Subtitle ' + match[1] + ': ';
+        var clips = [], trackIndex = -1;
         var tracks = sequence.videoTracks, trackCount = tracks.numTracks;
         for (var t = 0; t < trackCount; t++) {
             var trackClips = tracks[t].clips, clipCount = trackClips.numItems;
             for (var i = 0; i < clipCount; i++) {
                 var clip = trackClips[i];
-                if (clip.name.indexOf(prefix) === 0) clips.push(clip);
+                if (clip.name.indexOf(prefix) === 0) {
+                    if (trackIndex !== -1 && trackIndex !== t) throw new Error('Phrase graphics span multiple tracks. Move them to one track first.');
+                    trackIndex = t; clips.push(clip);
+                }
             }
         }
         clips.sort(function (a, b) { return a.start.seconds - b.start.seconds; });
         for (var k = 1; k < clips.length; k++) if (clips[k].start.seconds < clips[k - 1].end.seconds) throw new Error('Phrase graphics overlap. Move or trim duplicated word graphics before updating the phrase.');
-        return { prefix: prefix, clips: clips };
+        if (!clips.length) throw new Error('Phrase graphics were removed. Read the phrase again.');
+        return { prefix: prefix, clips: clips, trackIndex: trackIndex };
+    }
+
+    function neighborSnapshot(phrase) {
+        var graphics = phraseGraphics(phrase), words = graphics[graphics.length - 1].text.replace(/^\s+|\s+$/g, '').split(/\s+/), timing = [];
+        if (words.length !== graphics.length) throw new Error('Joining needs all word graphics. Correct missing or duplicated words first.');
+        for (var i = 0; i < graphics.length; i++) {
+            if (graphics[i].text.replace(/^\s+|\s+$/g, '').replace(/\s+/g, ' ') !== words.slice(0, i + 1).join(' ')) throw new Error('Phrase word reveals are inconsistent. Correct the phrase before joining.');
+            var clip = phrase.clips[i];
+            if (!isFinite(clip.start.seconds) || !isFinite(clip.end.seconds) || clip.end.seconds <= clip.start.seconds) throw new Error('Phrase timing is invalid.');
+            timing.push([clip.start.seconds, clip.end.seconds]);
+        }
+        return { prefix: phrase.prefix, text: words.join(' '), graphics: graphics, timing: timing, trackIndex: phrase.trackIndex };
+    }
+
+    function readPhraseNeighbors(direction) {
+        try {
+            if (direction !== 'previous' && direction !== 'next') throw new Error('Choose Previous or Next.');
+            var current = context(), phrase = selectedPhrase(), selected = neighborSnapshot(phrase);
+            var clips = app.project.activeSequence.videoTracks[phrase.trackIndex].clips, groups = {}, candidates = [], distance = Infinity;
+            for (var i = 0; i < clips.numItems; i++) {
+                var clip = clips[i], match = /^Subtitle (\d+): /.exec(clip.name);
+                if (!match) continue;
+                var prefix = 'Subtitle ' + match[1] + ': ';
+                if (prefix === phrase.prefix) continue;
+                if (!groups[prefix]) groups[prefix] = { start: clip.start.seconds, end: clip.end.seconds };
+                groups[prefix].start = Math.min(groups[prefix].start, clip.start.seconds);
+                groups[prefix].end = Math.max(groups[prefix].end, clip.end.seconds);
+            }
+            var start = phrase.clips[0].start.seconds, end = phrase.clips[phrase.clips.length - 1].end.seconds;
+            for (var key in groups) if (groups.hasOwnProperty(key)) {
+                var group = groups[key];
+                if (group.start < end && group.end > start) throw new Error('Neighboring phrase groups overlap. Move or trim them before joining.');
+                var gap = direction === 'previous' ? start - group.end : group.start - end;
+                if (gap < 0 || gap > distance) continue;
+                if (gap < distance) { candidates = []; distance = gap; }
+                candidates.push(key);
+            }
+            for (var c = 0; c < candidates.length; c++) candidates[c] = neighborSnapshot(selectedPhrase(candidates[c]));
+            return JSON.stringify({ ok: true, context: current, direction: direction, selected: selected, candidates: candidates, note: candidates.length ? 'Neighbor loaded. Review the preview before applying.' : 'No ' + direction + ' phrase on this track.' });
+        } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) }); }
     }
 
     function phraseGraphics(phrase, propertySets) {
@@ -454,25 +540,43 @@ var YTSubtitle = (function () {
             if (!options || current.sequenceId !== options.context.sequenceId || current.projectPath !== options.context.projectPath) throw new Error('Sequence changed. Read the selected phrase again.');
             var phrase = selectedPhrase();
             if (phrase.prefix !== options.prefix) throw new Error('Selection changed. Read the selected phrase again.');
+            var joining = options.joinPair, pairSecondPrefix = null;
+            if (joining) {
+                if (!SubtitleIdentity.same(current, joining.context)) throw new Error('Sequence changed. Load the neighbor again.');
+                var pair = JSON.parse(readPhraseNeighbors(joining.direction)), neighbor = null;
+                if (!pair.ok) throw new Error(pair.error);
+                for (var p = 0; p < pair.candidates.length; p++) if (pair.candidates[p].prefix === joining.neighbor.prefix) neighbor = pair.candidates[p];
+                if (!neighbor || JSON.stringify(pair.selected) !== JSON.stringify(joining.selected) || JSON.stringify(neighbor) !== JSON.stringify(joining.neighbor)) throw new Error('Phrase pair changed. Load the neighbor again.');
+                var other = selectedPhrase(neighbor.prefix), first = joining.direction === 'next' ? phrase : other, second = joining.direction === 'next' ? other : phrase;
+                pairSecondPrefix = second.prefix;
+                phrase = { prefix: first.prefix, clips: first.clips.concat(second.clips), trackIndex: first.trackIndex };
+                var expectedText = joining.direction === 'next' ? pair.selected.text + ' ' + neighbor.text : neighbor.text + ' ' + pair.selected.text;
+                if (options.text !== expectedText) throw new Error('Phrase text changed. Load the neighbor again.');
+                if (options.splitAfter === undefined || options.splitAfter === first.clips.length) throw new Error('Choose a join or a different phrase boundary.');
+            }
             var raw = String(options.text || '').replace(/^\s+|\s+$/g, ''), rows = raw.split(/\r\n|\r|\n/);
             if (rows.length > 2) throw new Error('A phrase can contain at most two lines.');
             var words = raw.split(/\s+/);
             if (!words[0] || words.length !== phrase.clips.length) throw new Error('This phrase has ' + phrase.clips.length + ' timed graphics. Enter that many words, or duplicate/delete word graphics on the timeline first.');
-            var splitting = options.splitAfter !== undefined, splitAfter = splitting ? options.splitAfter : words.length, secondPrefix = null;
+            var splitting = options.splitAfter !== undefined, splitAfter = splitting ? options.splitAfter : words.length, secondPrefix = pairSecondPrefix;
             if (splitting) {
-                if (typeof splitAfter !== 'number' || !isFinite(splitAfter) || splitAfter % 1 || splitAfter < 1 || splitAfter >= words.length) throw new Error('Choose a split between two words.');
+                if (typeof splitAfter !== 'number' || !isFinite(splitAfter) || splitAfter % 1 || splitAfter < 1 || splitAfter > words.length || (!joining && splitAfter === words.length)) throw new Error('Choose a split between two words.');
                 if (!options.edits) throw new Error('Splitting requires measured phrase layouts.');
-                var sequence = app.project.activeSequence, maxPhrase = 0;
-                for (var t = 0; t < sequence.videoTracks.numTracks; t++) {
-                    var trackClips = sequence.videoTracks[t].clips;
-                    for (var c = 0; c < trackClips.numItems; c++) {
-                        var match = /^Subtitle (\d+): /.exec(trackClips[c].name);
-                        if (match) maxPhrase = Math.max(maxPhrase, Number(match[1]));
+                if (joining) splitting = splitAfter < words.length;
+                else {
+                    var sequence = app.project.activeSequence, maxPhrase = 0;
+                    for (var t = 0; t < sequence.videoTracks.numTracks; t++) {
+                        var trackClips = sequence.videoTracks[t].clips;
+                        for (var c = 0; c < trackClips.numItems; c++) {
+                            var match = /^Subtitle (\d+): /.exec(trackClips[c].name);
+                            if (match) maxPhrase = Math.max(maxPhrase, Number(match[1]));
+                        }
                     }
+                    if (maxPhrase >= 9007199254740991) throw new Error('Phrase identifiers exceed the supported range.');
+                    secondPrefix = 'Subtitle ' + (maxPhrase + 1) + ': ';
                 }
-                if (maxPhrase >= 9007199254740991) throw new Error('Phrase identifiers exceed the supported range.');
-                secondPrefix = 'Subtitle ' + (maxPhrase + 1) + ': ';
             }
+            if (joining && !options.edits) throw new Error('Joining requires measured phrase layouts.');
             // Reuse native component handles only for this operation; timeline edits must be reread next time.
             var propertySets = [];
             if (options.edits) {
@@ -513,11 +617,11 @@ var YTSubtitle = (function () {
                 entries[part === 0 ? phrase.prefix : secondPrefix] = { text: graphics[graphics.length - 1].text, ids: ids, graphics: graphics };
             }
             bridge.writePhraseLayouts(current, entries);
-            return JSON.stringify({ ok: true, note: splitting ? 'Split into two phrases. Timing and fonts are preserved. Select a graphic and read either phrase to edit it.' : 'Updated ' + updated + ' word graphics. Their timing and individual styles are preserved.' });
+            return JSON.stringify({ ok: true, note: joining ? (splitting ? 'Phrase boundary updated.' : 'Joined into one phrase.') + ' Timing and individual styles are preserved. Read the phrase again to continue editing.' : splitting ? 'Split into two phrases. Timing and fonts are preserved. Select a graphic and read either phrase to edit it.' : 'Updated ' + updated + ' word graphics. Their timing and individual styles are preserved.' });
         } catch (error) { return JSON.stringify({ ok: false, error: String(error.message || error) + ' Updated ' + updated + ' graphics before stopping.' }); }
     }
 
-    return { apiVersion: 11, initialize: initialize, inspect: inspect, createProof: createProof, getContext: getContext, loadTranscript: loadTranscript, beginGeneration: beginGeneration, insertBatch: insertBatch, captureStyle: captureStyle, applyStyle: applyStyle, setParentFromPlayhead: setParentFromPlayhead, syncSelectedToParent: syncSelectedToParent, readPhrase: readPhrase, updatePhrase: updatePhrase,
+    return { apiVersion: 14, initialize: initialize, inspect: inspect, createProof: createProof, getContext: getContext, loadTranscript: loadTranscript, beginGeneration: beginGeneration, insertBatch: insertBatch, captureStyle: captureStyle, applyStyle: applyStyle, setParentFromPlayhead: setParentFromPlayhead, syncSelectedToParent: syncSelectedToParent, beginParentSync: function () { return syncSelectedToParent(true); }, applyParentSyncBatch: applyParentSyncBatch, readPhrase: readPhrase, readPhraseNeighbors: readPhraseNeighbors, updatePhrase: updatePhrase,
         requestTranscript: function (context) { return bridge.requestTranscript(context); },
         pollTranscript: function (id) { return bridge.pollTranscript(id); },
         readSession: function (context) { return bridge.readSession(context); },

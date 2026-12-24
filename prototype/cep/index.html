@@ -42,7 +42,24 @@ input[aria-invalid=true] { border-color: var(--error); }
 label, .field-title { display: block; margin: 0 0 5px; }
 .field { min-width: 0; margin-bottom: 12px; }
 .field > input:not([type=checkbox]), .field > select { width: 100%; }
-.fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; }
+.field > input:not([type=checkbox]), .field > select, textarea { max-width: 28rem; }
+.field > input[type=number] { max-width: 10rem; }
+.fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; max-width: 29rem; }
+.option-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 0 16px; }
+.option-fields > .field { max-width: 28rem; }
+.workflow-layout { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 24px; max-width: 80rem; }
+.workflow-layout > .control-section { flex: 1 1 20rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.generate-settings { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--divider); }
+.field-action { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-top: 12px; }
+.field-action > .field { flex: 1 1 12rem; margin: 0; }
+.field-action > button { flex: 0 1 auto; max-width: 100%; }
+.field-action textarea { max-width: 100%; }
+.phrase-tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 16px; margin-top: 16px; }
+.phrase-tool { min-width: 0; padding: 16px; background: var(--raised); border-radius: 4px; }
+.phrase-tool h3 { margin: 0 0 16px; font-size: .875rem; font-weight: 600; }
+.phrase-tool .field > select, .phrase-tool textarea { max-width: 100%; }
+.phrase-tool > button, .phrase-tool #apply-join { width: 100%; }
+.phrase-tool .hint { margin-top: 12px; }
 .check { display: flex; align-items: center; gap: 8px; min-height: 32px; margin-top: 22px; }
 .check input { margin: 0; }
 .muted { color: var(--muted); font-size: .75rem; }
@@ -59,6 +76,7 @@ label, .field-title { display: block; margin: 0 0 5px; }
 .grouping-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px 16px; }
 .grouping-row .field { flex: 1 1 104px; max-width: 160px; margin: 0; }
 .grouping-row .check { margin: 0; min-height: 34px; }
+.grouping-row + .hint { margin-bottom: 16px; }
 .scrub-value { cursor: ew-resize; touch-action: none; user-select: none; font-variant-numeric: tabular-nums; }
 .scrub-value:focus { cursor: text; user-select: text; }
 .scrub-value:disabled { cursor: default; }
@@ -96,6 +114,7 @@ footer { flex: none; padding: 12px 16px; border-top: 1px solid #555; background:
 progress { display: block; width: 100%; height: 10px; margin-top: 10px; accent-color: var(--accent); }
 #progress-label { margin: 6px 0 0; } #progress-label:empty { display: none; }
 #status { margin: 8px 0 0; max-height: 3.8em; overflow: auto; font-size: .75rem; color: var(--muted); }
+#style-sync-status:empty { display: none; }
 dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 @media (hover: hover) { button:hover:not(:disabled) { background: var(--hover); } #generate:hover:not(:disabled) { background: #b9dfff; } summary:hover { color: var(--text); } .scrub-value:hover:not(:disabled) { border-color: var(--accent); } }
 @media (prefers-reduced-motion: no-preference) { button { transition: background-color 150ms ease-out; } .generate-row button, .button-row button { transition: background-color 150ms ease-out, transform 150ms ease-out; } .generate-row button:active:not(:disabled), .button-row button:active:not(:disabled) { transform: scale(.96); } }
@@ -120,16 +139,23 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 <p id="summary">Connecting to Premiere’s transcript reader…</p>
 <details><summary>Use a JSON file instead</summary><p class="hint">Manual override until you refresh from Premiere.</p><button id="load" class="compact">Choose transcript JSON file</button></details>
 </div>
+<div class="workflow-layout generate-settings">
 <div class="control-section">
 <h2>Phrase grouping</h2>
 <div class="grouping-row"><div class="field"><label for="characters">Characters per phrase</label><input id="characters" type="number" min="1" max="200" value="24" aria-describedby="characters-error"><p id="characters-error" class="field-error" hidden></p></div>
 <div class="field"><label for="max-lines">Lines per phrase</label><select id="max-lines"><option value="1">1 line</option><option value="2">Up to 2 lines</option></select></div>
 <label class="check"><input id="single-word" type="checkbox"> One word at a time</label></div>
 <p class="hint">Whole words. Sentences and pauses may split earlier.</p>
+<details><summary>First phrases</summary><pre id="preview" aria-label="First five phrases"></pre></details>
+</div>
+<div class="control-section">
+<h2>Text formatting</h2>
+<div class="option-fields">
 <div class="field"><label for="punctuation">Punctuation</label><select id="punctuation" aria-describedby="punctuation-hint"><option value="keep">Keep all</option><option value="full-stops">Remove full stops</option><option value="commas">Remove commas</option><option value="full-stops-and-commas">Remove full stops and commas</option><option value="all">Remove all punctuation</option></select><p id="punctuation-hint" class="hint">Applies to new subtitles. Remove all also removes apostrophes and hyphens.</p></div>
 <div class="field"><label for="capitalization">Capitalization</label><select id="capitalization" aria-describedby="capitalization-hint"><option value="keep">Keep original</option><option value="sentence-starts">Lowercase sentence starts (English)</option></select><p id="capitalization-hint" class="hint">Offline detection preserves recognized names, days, months, acronyms and I. Check the preview for unfamiliar names.</p></div>
 <div class="field"><label for="protected-words">Protected words</label><input id="protected-words" type="text" maxlength="10000" placeholder="e.g. Apple, Sunway, Merdeka" aria-describedby="protected-words-hint"><p id="protected-words-hint" class="hint">Separate words with commas or spaces to preserve their original capitalization.</p></div>
-<details><summary>First phrases</summary><pre id="preview" aria-label="First five phrases"></pre></details>
+</div>
+</div>
 </div>
 </section>
 <section id="panel-style" role="tabpanel" aria-labelledby="tab-style" tabindex="0" hidden>
@@ -167,18 +193,41 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 </div></div>
 </section>
 <section id="panel-edit" role="tabpanel" aria-labelledby="tab-edit" tabindex="0" hidden>
+<div class="control-section">
+<div class="section-heading"><h2>Correct a phrase</h2><button id="read-phrase" class="compact">Read selected phrase</button></div>
+<p class="muted">Select one generated graphic, then load its phrase.</p>
+<div class="phrase-tools">
+<section class="phrase-tool" aria-labelledby="edit-text-heading">
+<h3 id="edit-text-heading">Edit text</h3>
+<div class="field"><label for="phrase-text">Phrase text</label><textarea id="phrase-text" rows="3"></textarea></div>
+<button id="update-phrase" disabled>Update phrase text</button>
+</section>
+<section class="phrase-tool" aria-labelledby="split-heading">
+<h3 id="split-heading">Split phrase</h3>
+<div class="field"><label for="split-after">Split phrase after</label><select id="split-after" disabled aria-describedby="split-hint split-preview"></select></div>
+<button id="split-phrase" disabled>Split into two phrases</button>
+<p id="split-hint" class="hint">Choose the last word of the first phrase. Uses Style’s current alignment, position and Default setting; keeps existing fonts, sizes, colors, animation and timing. Finish or discard paused generation before splitting.</p><p id="split-preview" class="hint" aria-live="polite"></p>
+</section>
+<section class="phrase-tool" aria-labelledby="join-heading">
+<h3 id="join-heading">Join phrases / move boundary</h3>
+<div class="field"><label for="join-direction">Neighbor</label><select id="join-direction"><option value="previous">Previous phrase</option><option value="next" selected>Next phrase</option></select></div>
+<button id="load-neighbor" disabled>Load neighbor</button>
+<p id="join-status" class="hint" role="status" aria-live="polite">Read a phrase above, then load its neighbor.</p>
+<div id="join-options" hidden>
+<div class="field" style="margin-top:12px"><label for="join-neighbor">Neighbor phrase</label><select id="join-neighbor" disabled aria-describedby="join-status"></select></div>
+<div class="field"><label for="join-boundary">Resulting boundary</label><select id="join-boundary" disabled aria-describedby="join-preview join-hint"></select></div><button id="apply-join" disabled>Apply regrouping</button>
+<p id="join-preview" class="hint" aria-live="polite"></p>
+</div>
+<p id="join-hint" class="hint">Same-track neighbors only. Keeps word timing, gaps and individual styles; uses Style’s current alignment, position and Default. Update unsaved text first. Finish or discard paused generation before joining.</p>
+</section>
+</div>
+</div>
 <div class="control-section"><h2>Match a parent graphic</h2>
 <p class="muted">Set the graphic under the playhead as parent, then select the graphics to sync.</p>
 <div class="button-row"><button id="capture-style">Set parent from playhead</button><button id="apply-style">Sync selected to parent</button></div>
+<progress id="style-sync-progress" max="1" value="0" hidden aria-label="Selected graphics synced to parent" aria-describedby="style-sync-status"></progress>
+<p id="style-sync-status" class="hint" role="status" aria-live="polite"></p>
 <p id="parent-status" class="muted">No parent set. Sync reads the parent's latest style and preserves destination text and timing.</p>
-</div>
-<div class="control-section"><h2>Correct a phrase</h2>
-<p class="muted">Select one generated graphic, then load its phrase.</p>
-<button id="read-phrase">Read selected phrase</button>
-<div class="field" style="margin-top:12px"><label for="phrase-text">Phrase text</label><textarea id="phrase-text" rows="3"></textarea></div>
-<button id="update-phrase" disabled>Update phrase text</button>
-<div class="field" style="margin-top:12px"><label for="split-after">Split phrase after</label><select id="split-after" disabled aria-describedby="split-hint split-preview"></select><p id="split-hint" class="hint">Choose the last word of the first phrase. Finish or discard paused generation before splitting.</p><p id="split-preview" class="hint" aria-live="polite"></p></div>
-<button id="split-phrase" disabled>Split into two phrases</button>
 </div>
 </section>
 <section id="panel-help" role="tabpanel" aria-labelledby="tab-help" tabindex="0" hidden>
@@ -202,6 +251,7 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 <dt>Set parent and Sync selected</dt><dd>Place the playhead over a generated graphic and set it as parent. Select destination graphics, then sync. Sync reads the parent’s latest appearance while preserving destination text and timing. Click Sync again after later parent edits; it is not a continuous link. Added effects such as S_Shake, Motion, Transform and Drop Shadow are preserved on destinations but are not copied. Keyframed template style controls block Sync.</dd>
 <dt>Read and Update phrase</dt><dd>Select a generated graphic and read its phrase. Edit the text, then update. Alignment is recalculated using each graphic’s font and scale; the current Default setting controls whether the completed phrase stays centered. Timing and individual styles are preserved. Duplicate or delete word graphics first when changing the word count. For older output, read the intact phrase once before deleting its final graphic.</dd>
 <dt>Split a phrase</dt><dd>Read the phrase, choose its split point under Split phrase after, then check the two-part preview and click Split into two phrases. Corrected text is applied at the same time. Each half uses the current Style alignment and position, with its own word reveal. Fonts and timing are preserved. Read either half to edit or split it again. Finish or discard paused generation first.</dd>
+<dt>Join phrases or move a boundary</dt><dd>Read a phrase, then under Join phrases or move their boundary choose Previous or Next and Load neighbor. Choose the intended neighbor if more than one is available. Select Join into one phrase or a new word boundary, check the preview and Apply regrouping. The nearest generated neighbor must be on the same track. Word timing, gaps and individual styles stay intact; placement uses current Style alignment, position and Default. Mixed fonts or colors remain mixed. Existing two-line output is rebalanced. Update unsaved text first; finish or discard paused generation before applying. Read the resulting phrase again to continue editing.</dd>
 </dl></details>
 <details class="help-topic"><summary>Transcript or connection problems</summary><dl>
 <dt>Refresh from Premiere</dt><dd>Check that the intended timeline is active and has a transcript. Click Refresh in Generate. If the reader cannot connect, close and reopen this panel, then retry.</dd>

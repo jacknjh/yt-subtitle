@@ -1,5 +1,47 @@
 # Subtitle Generator UI polish
 
+## Follow-up: equal Edit tools
+
+The phrase editor now uses three sibling panels: Edit text, Split phrase, and Join phrases / move boundary. Equal grid tracks share the available width; the panels wrap in DOM order with an 18rem preferred minimum that shrinks to fit narrow containers. Matching surfaces, padding, headings and full-width controls make each task distinct. Read selected phrase remains the shared entry point. Joining no longer requires opening a disclosure; neighbor-specific options still appear after loading a neighbor. Help reflects the visible workflow. No runtime behavior or dependencies changed.
+
+| Severity | Location | Before | After | Why |
+| --- | --- | --- | --- | --- |
+| MEDIUM | prototype/cep/index.html: phrase tools | Text and split shared two flexible columns; joining was nested under split | Three equal sibling grid panels with consistent controls | Align to shared edges and give each function equal space |
+| MEDIUM | prototype/cep/index.html: join controls | Joining and boundary movement required opening a disclosure | Heading, neighbor selector and Load neighbor are directly visible | Keep the requested actions discoverable |
+
+Verification: all 138 tests pass. An HTML parser check passed nesting, unique IDs, label references, three sibling tools and join controls outside any disclosure. Source review confirms shrinkable tracks, matching DOM/visual order and preserved disabled states, focus styling and live feedback. Browser discovery returned no connected browsers. Actual rendering at narrow widths, 200% zoom, RTL, translated labels and live Premiere interaction are **Not verified**. Approve for the inspected source changes only.
+
+## Follow-up: Edit section placement
+
+Correct a phrase now comes first, with text editing beside split/join controls in a wrapping layout. Match a parent graphic spans the section below. The separator is between phrase correction and Parent Sync; none appears above Correct a phrase. DOM and keyboard order follow that visual order. The existing 20rem wrapping columns stack on narrow panels. No new CSS or runtime behavior was needed. All 138 tests pass; HTML nesting, IDs and label/error references were checked. Actual resizing, zoom and live Premiere rendering remain **Not verified**.
+
+## Follow-up: Join phrases and move boundaries
+
+Edit now includes a native disclosure for loading the nearest previous/next generated phrase on the same track. It previews a full join or a new word boundary; equally near candidates require an explicit choice. Current Style alignment, position and Default determine placement, while individual fonts, sizes, colors, animation, timing and gaps are preserved. Existing two-line output is rebalanced. Inputs reset when reading/editing a phrase or switching sequences; paused generation and unsaved text block the operation.
+
+The existing phrase update/cache path applies regrouping after rereading native state. Host regressions cover both directions, full joins and boundary transfers, mixed fonts/colors, preserved timing and zero-write rejection of stale timing/text/selection/context, unchanged boundaries, invalid layouts, overlaps, missing words, cross-track groups and removed neighbors. Panel regressions cover previews, one/two-line placement, ambiguous/missing candidates and paused/unsaved guards. All 134 tests pass. Live rendering, keyboard/screen-reader behavior and native Premiere Undo for this new workflow are **Not verified**. No timeline graphics were changed during development.
+
+## Follow-up: Parent Sync feedback
+
+Sync now validates all selected graphics before writing, captures the parent's current style once, then updates one graphic per host call. The determinate bar and local count/percentage advance only after each confirmed write. Completion leaves the bar at 100%; failure retains the last completed count and reports why Sync stopped. The initial target IDs are queued independently of selection; clearing selection or selecting other clips does not interrupt Sync or add targets. Each queued graphic is resolved by ID in the original active sequence and checked for removal, timing/text changes or animated controls before writing. Native handles are reread for each graphic. Mid-write failures warn that the current graphic may be partially updated; completed graphics remain changed.
+
+All 138 tests pass, including deferred responses demonstrating 0%, 50% and 100%, retained progress on failure, preflight rejection and malformed progress replies. Host regressions cover frozen source style, text preservation, all-target preflight, stale batches, continuing after deselection/reselection while ignoring newly selected clips, and queued target removal/timing/sequence/text/animation changes between writes. Live Premiere rendering, throughput and Undo grouping for batched Sync remain **Not verified**.
+
+The Split helper now states that current Style alignment, position and Default determine placement while existing fonts, sizes, colors, animation and timing are preserved. Split behavior is unchanged.
+
+## Follow-up: responsive field widths
+
+Generate now places Phrase grouping (including First phrases) beside Text formatting when both fit. Edit places Parent sync beside Phrase correction; Read sits beside its heading, and Update and Split sit beside their fields when space permits. These groups wrap in source order with 20rem preferred minimum widths and 24px between groups. Narrow panels stack them without reducing text or control sizes.
+
+Formatting fields use a grid with an 18rem minimum that shrinks to the container width on narrow panels. Flexible tracks allow columns as soon as their content fits. Text fields and selections are capped at 28rem; numeric fields at 10rem; paired color and position groups at 29rem. Labels, hints and inline errors remain attached to their existing controls.
+
+| Severity | Location | Before | After | Why |
+| --- | --- | --- | --- | --- |
+| MEDIUM | prototype/cep/index.html: Generate and Edit groups | Independent tasks stacked even in wide panels | Wrapping groups and adjacent field actions | Group with space; use available width to reduce scrolling |
+| MEDIUM | prototype/cep/index.html: formatting grid | Fixed maximum tracks delayed additional columns | Flexible tracks with readable minimum widths | Hold structure until it breaks |
+
+Verification: all 129 tests pass. HTML nesting, unique IDs, label/error references and preservation of existing control IDs pass an assert-based check. Static review confirms wrapping, shrinkable children, source order and direction-neutral spacing. No connected browser was available. Actual rendering at 280/320/420/800px and wider, 200% zoom, RTL, long translated labels and Premiere integration are **Not verified**; the earlier visual checks below describe the previous layout. Approve for the inspected source changes only.
+
 ## Follow-up: compact Style and withdrawn shadow option
 
 The visible title header and Undo/Redo buttons were removed at the user's request. Ctrl+Z and Ctrl+Shift+Z remain available; native text undo stays active while typing. Typography, Colors, Position and Animation use independently collapsible native disclosures. Invalid-field validation opens the correct disclosure before focusing its input.
