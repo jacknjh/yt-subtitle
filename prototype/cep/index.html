@@ -92,7 +92,7 @@ details { margin-top: 12px; } summary { min-height: 32px; padding-block: 6px; cu
 .style-section > summary { color: var(--text); }
 .style-section > summary h2 { display: inline; margin: 0; }
 .style-section[open] > summary { margin-bottom: 12px; }
-.style-actions { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+.style-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; margin-bottom: 12px; }
 .help-topic { border-bottom: 1px solid var(--divider); margin: 0; padding-block: 4px; }
 .help-topic > summary { color: var(--text); font-weight: 600; }
 .help-topic dl { margin-block: 8px; }
@@ -101,6 +101,8 @@ details { margin-top: 12px; } summary { min-height: 32px; padding-block: 6px; cu
 textarea { width: 100%; min-height: 88px; resize: vertical; }
 footer { flex: none; padding: 12px 16px; border-top: 1px solid #555; background: #252525; }
 .generate-row { display: flex; flex-wrap: wrap; gap: 8px; }
+main:not([data-tab=generate]) + footer #generate,
+main:not([data-tab=generate]) + footer #cancel:disabled { display: none; }
 #generate { flex: 1; background: var(--accent); color: #12202e; border-color: var(--accent); font-weight: 600; }
 #cancel { min-width: 64px; }
 progress { display: block; width: 100%; height: 10px; margin-top: 10px; accent-color: var(--accent); }
@@ -157,7 +159,7 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 <div class="field"><label for="preview-phrase" class="sr-only">Preview phrase</label><select id="preview-phrase" title="Preview phrase"></select></div>
 <div class="preview-transport"><button id="preview-play" aria-pressed="false">Play preview</button><input id="preview-time" type="range" min="0" max="60" value="0" step="1" aria-label="Preview timing" title="Preview timing"></div>
 </div><div class="style-settings" id="style-settings" role="region" aria-label="Style settings" tabindex="0">
-<div class="style-actions"><button id="reset-style" class="compact" title="Reset font, colors, position, alignment and word reveal to defaults">Reset all style</button></div>
+<div class="style-actions"><button id="apply-phrase-style" title="Select one word graphic to style its entire phrase">Apply to selected phrase</button><button id="reset-style" class="compact" title="Reset font, colors, position, alignment and word reveal to defaults">Reset all style</button></div>
 <details class="style-section" open><summary><h2>Typography</h2></summary>
 
 <div class="field"><label for="font-search">Search fonts</label><input id="font-search" type="search" placeholder="e.g. Times New Roman" autocomplete="off"></div>
@@ -181,7 +183,7 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 </div></details>
 <details class="style-section"><summary><h2>Animation</h2></summary>
 <div class="field"><label for="animation">Word animation</label><select id="animation"><option value="reveal">Word reveal</option><option value="reveal-highlight">Reveal + highlight</option></select></div>
-<p class="hint">For new graphics. Use Edit to match existing graphics.</p></details>
+<p class="hint">Select one word graphic and click Apply to selected phrase to restyle the whole phrase.</p></details>
 </div></div>
 </section>
 <section id="panel-edit" role="tabpanel" aria-labelledby="tab-edit" tabindex="0" hidden>
@@ -233,6 +235,7 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; color: var(--muted); }
 <dt>Alignment and Default</dt><dd>Left, Center and Right anchor the visible phrase at the horizontal position. Turn on Default to center the completed phrase: Left reveals from its fixed left edge; Right grows leftward in spoken order; Center keeps recentering.</dd>
 <dt>Two lines</dt><dd>Choose Up to 2 lines in Generate. The complete phrase determines a balanced word-boundary break before reveal. The character limit covers both lines. The bottom line uses the vertical position; the other sits above it.</dd>
 <dt>Fonts, colors and values</dt><dd>Search fonts, then choose a face. Click a swatch or type a six-digit hex color. Drag numeric values, or click to type and use arrow keys. Shift gives finer drags; Escape cancels a drag. Rerun the installer to refresh newly installed fonts.</dd>
+<dt>Apply to selected phrase</dt><dd>Select one generated word graphic in Premiere. Apply the current font, colors, word reveal, alignment, Default and position to its entire phrase. Text, line breaks and timing stay unchanged.</dd>
 <dt>Reset all style</dt><dd>Restores Times New Roman, plain word reveal, centered alignment and a 50% horizontal / 90% vertical anchor. Phrase grouping stays unchanged. Saved settings are retained until you change or reset them.</dd>
 <dt>Undo and Redo</dt><dd>Restore panel style and grouping with Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Each drag is one step. Text fields retain normal typing undo. Each timeline keeps its own history while the panel is open. Timeline edits use Premiere’s undo.</dd>
 </dl></details>

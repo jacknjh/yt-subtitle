@@ -53,7 +53,7 @@ function showTab(name, focus = false) {
 function renderFonts() {
   const select = element('font'), selected = select.value || SubtitleAppearance.defaults().font;
   const query = element('font-search').value.trim().toLocaleLowerCase();
-  const matches = fontCatalog.filter(font => [font.label, font.family, font.style, font.postscript].join(' ').toLocaleLowerCase().includes(query));
+  const matches = !query ? fontCatalog : fontCatalog.filter(font => [font.label, font.family, font.style, font.postscript].join(' ').toLocaleLowerCase().includes(query));
   const current = fontCatalog.find(font => font.postscript === selected) || { postscript: selected, label: selected };
   const choices = matches.some(font => font.postscript === selected) ? matches : [current].concat(matches);
   select.innerHTML = '';
@@ -91,7 +91,7 @@ function appearance() {
 
 function host(expression) {
   const root = window.__adobe_cep__.getSystemPath('extension');
-  const bootstrap = 'if(typeof YTSubtitle==="undefined"||YTSubtitle.apiVersion!==15){$.evalFile(new File(' + argument(root + '/host.jsx') + '));}YTSubtitle.initialize(' + argument(root) + ');';
+  const bootstrap = 'if(typeof YTSubtitle==="undefined"||YTSubtitle.apiVersion!==17){$.evalFile(new File(' + argument(root + '/host.jsx') + '));}YTSubtitle.initialize(' + argument(root) + ');';
   return new Promise((resolve, reject) => window.__adobe_cep__.evalScript(bootstrap + expression, raw => {
     try {
       if (raw === 'EvalScript error.') throw new Error('Subtitle Generator could not connect to Premiere. Close and reopen this panel, then try again.');
@@ -120,6 +120,7 @@ function controls() {
   ['join-boundary', 'apply-join'].forEach(id => { element(id).disabled = busy || !!pendingRun || !joinSnapshot || !joinSnapshot.neighbor; });
   if (!phraseSnapshot) element('split-preview').textContent = '';
   ['characters', 'single-word', 'punctuation', 'capitalization', 'protected-words', 'font-search', 'text-color-hex', 'highlight-color-hex'].concat(appearanceIds).forEach(id => { element(id).disabled = busy || !settingsHistory; });
+  element('apply-phrase-style').disabled = busy || !!pendingRun || !settingsHistory;
   element('reset-style').disabled = busy || !settingsHistory;
   element('protected-words').disabled = busy || !settingsHistory || element('capitalization').value === 'keep';
 }
@@ -313,6 +314,20 @@ async function editSelected(expression, completed) {
   } catch (error) { element('status').textContent = error.message; }
   finally { busy = false; controls(); }
 }
+
+element('apply-phrase-style').addEventListener('click', () => {
+  if (pendingRun) return;
+  return editSelected(async () => {
+    const style = appearance();
+    const current = await host('YTSubtitle.readPhrase()');
+    style.lines = /[\r\n]/.test(current.text) ? 2 : 1;
+    const measure = measureCaption(style);
+    const edits = current.graphics.map((graphic, i) => ({
+      text: graphic.text, layout: SubtitleLayout.state(current.text, i + 1, style, measure)
+    }));
+    return 'YTSubtitle.updatePhrase(' + argument({ ...current, edits, appearance: style }) + ')';
+  }, () => resetJoin());
+});
 
 element('capture-style').addEventListener('click', () => {
   parentReady = false;
@@ -555,8 +570,11 @@ function applySettings(settings) {
   if (typeof protectedWords !== 'string' || protectedWords.length > 10000) throw new Error('Saved protected words were invalid.');
   if (!['keep', 'full-stops', 'commas', 'full-stops-and-commas', 'all'].includes(punctuation)) throw new Error('Saved punctuation option was invalid.');
   if (!Number.isInteger(settings.characters) || settings.characters < 1 || settings.characters > 200 || typeof settings.singleWord !== 'boolean') throw new Error('Saved phrase settings were invalid.');
-  if (!fontCatalog.some(font => font.postscript === style.font)) fontCatalog.push({ postscript: style.font, label: style.font, family: style.font, style: 'Regular' });
-  element('font-search').value = ''; renderFonts();
+  const missingFont = !fontCatalog.some(font => font.postscript === style.font);
+  if (missingFont) fontCatalog.push({ postscript: style.font, label: style.font, family: style.font, style: 'Regular' });
+  if (missingFont || element('font-search').value) {
+    element('font-search').value = ''; renderFonts();
+  }
   element('font').value = style.font; element('font-size').value = style.size;
   for (const [id, value] of [['text-color', style.textColor], ['highlight-color', style.highlightColor]]) { element(id).value = value; element(id + '-hex').value = value; element(id + '-hex').setAttribute('aria-invalid', 'false'); }
   element('position-x').value = style.x; element('position-y').value = style.y; element('animation').value = style.mode;

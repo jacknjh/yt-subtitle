@@ -136,6 +136,23 @@ test('discard forgets the pending run without deleting completed timeline graphi
   assert.equal(p.elements.generate.disabled, false);
 });
 
+test('applying Style reads the live phrase without requiring Edit or replacing its draft', async () => {
+  const p = panel(expression => {
+    if (expression.endsWith('YTSubtitle.readPhrase()')) return { ok: true, text: 'one\rtwo', graphics: [{ text: 'one' }, { text: 'one\rtwo' }] };
+    return { ok: true, note: 'Styled.' };
+  });
+  p.elements['phrase-text'].value = 'unsaved correction';
+  p.elements['default-layout'].checked = true;
+  p.elements.alignment.value = 'left';
+  await p.elements['apply-phrase-style'].events.click();
+  const update = JSON.parse(p.calls[1].match(/YTSubtitle.updatePhrase\((.*)\)$/)[1]);
+  assert.equal(update.appearance.centeredReveal, true);
+  assert.equal(update.appearance.lines, 2);
+  assert.equal(update.edits[0].layout.anchorX, 0);
+  assert.equal(update.edits[0].layout.anchorY, 0);
+  assert.equal(p.elements['phrase-text'].value, 'unsaved correction');
+});
+
 test('sync measures the widest row with the parent font and passes a separate width difference per graphic', async () => {
   const p = panel(expression => expression.endsWith('YTSubtitle.beginParentSync(true)')
     ? { ok: true, runId: 3, total: 2, measurement: { font: 'ArialMT', size: 42, source: 'abcd\rab', texts: ['abcdef', 'x\ryz'] } }

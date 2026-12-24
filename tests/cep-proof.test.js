@@ -364,6 +364,47 @@ test('phrase reads fetch each native track collection and clip only once per sca
   assert.equal(clipReads, created.length);
 });
 
+test('neighbor loading and joining each scan the timeline once', () => {
+  const { api, project, created } = host();
+  const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
+  api.insertBatch(run.sequenceId, [0,1,2].map(i => ({ text: 'word', phraseIndex: i, startFrame: i * 30, endFrame: (i + 1) * 30 })));
+  project.activeSequence.selection = [created[0]];
+  let reads = 0;
+  project.activeSequence.videoTracks[1].clips = new Proxy(created, { get(target, key) {
+    if (/^\d+$/.test(String(key))) reads++;
+    return Reflect.get(target, key);
+  } });
+  const pair = JSON.parse(api.readPhraseNeighbors('next')), neighbor = pair.candidates[0];
+  const discovery = reads;
+  const graphics = pair.selected.graphics.concat(neighbor.graphics);
+  const edits = graphics.map((g, i) => ({ text: i ? 'word word' : 'word', layout: { ...g.layout, anchorY: 50 } }));
+  const result = JSON.parse(api.updatePhrase({ context: pair.context, prefix: pair.selected.prefix, text: 'word word', graphics, edits, splitAfter: 2, joinPair: { ...pair, neighbor } }));
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual([discovery, reads - discovery], [created.length, created.length]);
+});
+
+test('sync resolves queued graphics directly and falls back after a timeline reorder', () => {
+  const { api, project, created } = host();
+  const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
+  const states = Array.from({ length: 40 }, (_, i) => ({ text: 'word', phraseIndex: i, startFrame: i * 30, endFrame: (i + 1) * 30 }));
+  for (let i = 0; i < states.length; i += 10) api.insertBatch(run.sequenceId, states.slice(i, i + 10));
+  project.activeSequence.playhead = .5;
+  assert.equal(JSON.parse(api.setParentFromPlayhead()).ok, true);
+  project.activeSequence.selection = created.slice(1);
+  let reads = 0;
+  project.activeSequence.videoTracks[1].clips = new Proxy(created, { get(target, key) {
+    if (/^\d+$/.test(String(key))) reads++;
+    return Reflect.get(target, key);
+  } });
+  const prepared = JSON.parse(api.beginParentSync());
+  for (let i = 0; i < prepared.total - 1; i++) assert.equal(JSON.parse(api.applyParentSyncBatch(prepared.runId, i)).ok, true);
+  const stableReads = reads;
+  const last = created.pop();
+  created.unshift(last);
+  assert.equal(JSON.parse(api.applyParentSyncBatch(prepared.runId, prepared.total - 1)).ok, true);
+  assert.equal(stableReads, created.length + prepared.total - 1);
+});
+
 test('phrase updates fetch each native component once and reread it on the next operation', () => {
   const layout = require('../prototype/cep/layout');
   const style = require('../prototype/cep/appearance').defaults();
@@ -440,6 +481,36 @@ test('parent follows playhead and sync rereads the latest style without changing
   assert.deepEqual(JSON.parse(created[2].controls.Text.getValue()).fontEditValue, ['Heebo']);
   project.activeSequence.sequenceID = 'other';
   assert.equal(JSON.parse(api.syncSelectedToParent()).ok, false);
+});
+
+test('applying Style checks every word before writing and only restyles the selected phrase', () => {
+  const { api, project, created } = host();
+  const layout = require('../prototype/cep/layout');
+  const style = { ...require('../prototype/cep/appearance').defaults(), font: 'ArialMT', size: 60, mode: 'reveal-highlight', textColor: '#123456', highlightColor: '#abcdef', alignment: 'right', centeredReveal: true, lines: 2 };
+  const run = JSON.parse(api.beginGeneration({ ...options, sequenceId: 'original', projectPath: 'test.prproj' }));
+  const texts = ['one', 'one\rtwo', 'three'];
+  api.insertBatch(run.sequenceId, texts.map((text, i) => ({ text, phraseIndex: i < 2 ? 0 : 1, startFrame: i * 30, endFrame: (i + 1) * 30 })));
+  project.activeSequence.selection = [created[0]];
+  const current = JSON.parse(api.readPhrase());
+  const edits = current.graphics.map((g, i) => ({ text: g.text, layout: layout.state(current.text, i + 1, style, text => text.length * 10) }));
+  const change = { ...current, edits, appearance: style };
+  const original = created.map(c => [c.name, c.start.seconds, c.end.seconds, JSON.parse(c.controls.Text.getValue()).textEditValue]);
+  created[1].controls['Fill Color'].isTimeVarying = () => true;
+  assert.equal(JSON.parse(api.updatePhrase(change)).ok, false);
+  assert.equal(JSON.parse(created[0].controls.Text.getValue()).fontEditValue[0], 'Heebo');
+  created[1].controls['Fill Color'].isTimeVarying = () => false;
+  const result = JSON.parse(api.updatePhrase(change));
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(created.map(c => [c.name, c.start.seconds, c.end.seconds, JSON.parse(c.controls.Text.getValue()).textEditValue]), original);
+  for (const { controls } of created.slice(0, 2)) {
+    assert.equal(JSON.parse(controls.Text.getValue()).fontEditValue[0], style.font);
+    assert.deepEqual(Array.from(controls['Fill Color'].value), [1,18,52,86]);
+    assert.deepEqual(Array.from(controls['Active Word Color'].value), [1,171,205,239]);
+    assert.deepEqual(Array.from(controls.Offset.value), edits[0].layout.offset);
+    assert.equal(controls['Anchor X'].value, 100);
+  }
+  assert(Math.abs(JSON.parse(api.readPhrase()).graphics[0].size - 60) < 1e-8);
+  assert.equal(JSON.parse(created[2].controls.Text.getValue()).fontEditValue[0], 'Heebo');
 });
 
 test('sync uses the saved parent Default and the full destination phrase even for a single reveal', () => {
